@@ -1,0 +1,13 @@
+# Supabase cron 대신 GitHub Actions로 10분마다 호출하고 싶을 때만 사용하세요.
+# 이 파일을 .github/workflows/ 폴더로 옮기고, 레포 Settings > Secrets 에 APP_URL, CRON_SECRET 을 추가하세요.
+# GitHub 예약 실행은 몇 분씩 늦어질 수 있어서 Supabase cron 을 더 추천해요.
+name: check-routes
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -fsS -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" "${{ secrets.APP_URL }}/api/cron"
