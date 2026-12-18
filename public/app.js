@@ -59,7 +59,7 @@ function chips(el, list, isOn, onTap) {
 /* ---------- 메시지 보내기 버튼 묶음 (지각·일정 미루기 공용) ---------- */
 const smsHref = t => (isIOS ? 'sms:&body=' : 'sms:?body=') + encodeURIComponent(t);
 function sendRow(id) {
-  return `<div class="row">${navigator.share ? `<button class="pri" data-send="share" data-for="${id}">카톡 등으로 보내기</button>` : ''}<a class="btn ${navigator.share ? '' : 'pri'}" data-send="sms" data-for="${id}" href="#">문자로 보내기</a><button data-send="copy" data-for="${id}">복사</button></div>`;
+  return `<div class="row">${navigator.share ? `<button class="pri" data-send="share" data-for="${id}">공유하기</button>` : ''}<a class="btn ${navigator.share ? '' : 'pri'}" data-send="sms" data-for="${id}" href="#">문자 바로 보내기</a><button data-send="copy" data-for="${id}">복사</button></div>`;
 }
 async function doSend(btn, text, onSent) {
   const via = btn.dataset.send;
