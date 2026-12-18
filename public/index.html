@@ -21,7 +21,7 @@ button,.btn{display:inline-flex;align-items:center;justify-content:center;min-he
 .pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
 .ghost{background:transparent}
 button:focus-visible,input:focus-visible,textarea:focus-visible,a:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
-input[type=search],input[type=text],input[type=time]{width:100%;min-height:48px;border:1px solid var(--line);border-radius:12px;padding:0 14px;background:transparent;font-size:16px}
+input[type=search],input[type=text],input[type=time],input[type=date],input[type=email],input[type=password]{width:100%;min-height:48px;border:1px solid var(--line);border-radius:12px;padding:0 14px;background:transparent;font-size:16px}
 textarea{width:100%;min-height:120px;border:1px solid var(--line);border-radius:12px;padding:12px;background:transparent;font-size:16px;resize:vertical}
 header{background:#111;color:#f1f1f2;padding:calc(18px + env(safe-area-inset-top)) 0 0}
 .wrap{max-width:560px;margin:0 auto;padding:0 16px}
@@ -58,6 +58,11 @@ label{display:block;font-weight:600;font-size:15px;margin:16px 0 6px}
 .fill{height:100%;border-radius:4px;background:#8a8f97}.fill.hot{background:var(--acc)}
 .base{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--ink)}
 .hide{display:none!important}
+.who{display:flex;justify-content:space-between;align-items:center;gap:8px;color:#b9bcc2;font-size:13px;margin:-6px 0 12px}.who button{min-height:32px;padding:0 10px;font-size:13px;background:transparent;color:#b9bcc2;border-color:#3a3c41}
+.check{display:flex;align-items:center;gap:10px;font-weight:500;margin:14px 0 6px}.check input{width:22px;height:22px;accent-color:var(--acc)}
+.day{font-size:15px;font-weight:700;margin:18px 0 2px;color:var(--mute)}.day:first-child{margin-top:4px}
+.casc{background:var(--soft);border-radius:12px;padding:12px;margin-top:10px;font-size:15px}.casc p{margin:4px 0}
+.inline{display:flex;gap:8px;margin-top:8px}.inline input{flex:1}
 .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#111;color:#fff;padding:12px 18px;border-radius:12px;font-size:15px;max-width:90vw}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
@@ -66,10 +71,28 @@ label{display:block;font-weight:600;font-size:15px;margin:16px 0 6px}
 <header><div class="wrap">
   <h1>출발 알림</h1>
   <p>약속에 늦지 않게, 늦더라도 신뢰는 지키게.</p>
-  <nav><a href="#late" id="t-late">지금 약속</a><a href="#routine" id="t-routine">자주 가는 길</a></nav>
+  <div class="who hide" id="who"><span id="who-email"></span><button id="logout" type="button">로그아웃</button></div>
+  <nav id="nav" class="hide"><a href="#late" id="t-late">지금 약속</a><a href="#plan" id="t-plan">일정</a><a href="#routine" id="t-routine">자주 가는 길</a></nav>
 </div></header>
 
 <main class="wrap">
+<!-- 로그인 -->
+<section id="v-auth" class="hide">
+  <div class="card">
+    <h2>로그인</h2>
+    <p class="muted">로그인하면 내 일정과 말투가 저장돼서 다른 기기에서도 이어서 쓸 수 있어요.</p>
+    <form id="auth-form">
+      <label for="au-email">이메일</label><input type="email" id="au-email" autocomplete="email" required>
+      <label for="au-pw">비밀번호 <span class="muted">(6자 이상)</span></label><input type="password" id="au-pw" autocomplete="current-password" minlength="6" required>
+      <button class="pri full" type="submit" id="au-login">로그인</button>
+      <button class="ghost full" type="button" id="au-signup" style="margin-top:8px">처음이에요 · 회원가입</button>
+    </form>
+    <p id="au-msg" class="muted" aria-live="polite"></p>
+  </div>
+</section>
+
+<div class="card hide" id="push"><p class="muted">알림 상태 확인 중…</p></div>
+
 <!-- A: 지금 약속 -->
 <section id="v-late">
   <div class="card">
@@ -84,9 +107,33 @@ label{display:block;font-weight:600;font-size:15px;margin:16px 0 6px}
   <div class="card hide" id="a-out" aria-live="polite"></div>
 </section>
 
+<!-- C: 일정 (1회성, 여러 개) -->
+<section id="v-plan" class="hide">
+  <div class="card">
+    <h2>내 일정</h2>
+    <p class="muted">앞 일정이 늦어지면 뒤 일정을 몇 시로 미루면 되는지 알려 드려요.</p>
+    <div id="p-list"><p class="muted">불러오는 중…</p></div>
+  </div>
+  <div class="card">
+    <h2>일정 추가</h2>
+    <p class="muted">하루에 여러 개를 이어서 추가할 수 있어요. 출발 전에 미리 확인해서 평소보다 막히면 알려 드려요.</p>
+    <label for="p-title">일정 이름</label><input type="text" id="p-title" placeholder="예: 팀 회의, 저녁 약속" maxlength="30">
+    <label for="p-date">날짜</label><input type="date" id="p-date">
+    <label for="p-arrive">약속 시각</label><input type="time" id="p-arrive">
+    <label for="p-end">끝나는 시각 <span class="muted">(선택 · 다음 일정 계산에 써요)</span></label><input type="time" id="p-end">
+    <label for="p-contact">만날 사람 <span class="muted">(선택)</span></label><input type="text" id="p-contact" placeholder="예: 민지" maxlength="30">
+    <label>도착지</label><div id="p-dest"></div>
+    <label class="check"><input type="checkbox" id="p-fromprev"> 앞 일정 장소에서 출발해요</label>
+    <div id="p-origin-wrap"><label>출발지</label><div id="p-origin"></div></div>
+    <label>출발 몇 시간 전부터 확인할까요?</label><div class="chips" id="p-win"></div>
+    <label>평소보다 몇 분 늦어지면 알려 드릴까요?</label><div class="chips" id="p-th"></div>
+    <button class="pri full" id="p-add">일정 추가</button>
+    <p id="p-msg" class="muted" aria-live="polite"></p>
+  </div>
+</section>
+
 <!-- B: 자주 가는 길 -->
 <section id="v-routine" class="hide">
-  <div class="card" id="push"><p class="muted">알림 상태 확인 중…</p></div>
   <div class="card">
     <h2>내 경로</h2>
     <div id="b-list"><p class="muted">불러오는 중…</p></div>

@@ -50,16 +50,59 @@ export async function eta({ ox, oy, dx, dy, departAt = null }) {
 }
 
 /* ---------- Supabase (REST) ---------- */
-export async function db(path, { method = 'GET', body, prefer } = {}) {
+function supa() {
   const url = process.env.SUPABASE_URL, key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) throw fail(500, 'SUPABASE_URL 또는 SUPABASE_SERVICE_ROLE_KEY 환경변수가 없어요');
-  const headers = { apikey: key, 'Content-Type': 'application/json' };
-  if (!key.startsWith('sb_')) headers.Authorization = `Bearer ${key}`; // 예전 형식(service_role JWT) 키
-  if (prefer) headers.Prefer = prefer;
-  const r = await fetch(`${url.replace(/\/$/, '')}/rest/v1/${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  return { base: url.replace(/\/$/, ''), key };
+}
+function headers(key, extra = {}) {
+  const h = { apikey: key, 'Content-Type': 'application/json', ...extra };
+  if (!key.startsWith('sb_') && !h.Authorization) h.Authorization = `Bearer ${key}`; // 예전 형식(service_role JWT) 키
+  return h;
+}
+export async function db(path, { method = 'GET', body, prefer } = {}) {
+  const { base, key } = supa();
+  const r = await fetch(`${base}/rest/v1/${path}`, { method, headers: headers(key, prefer ? { Prefer: prefer } : {}), body: body ? JSON.stringify(body) : undefined });
   const t = await r.text();
   if (!r.ok) throw fail(500, `DB 오류 ${r.status}: ${t.slice(0, 200)}`);
   return t ? JSON.parse(t) : null;
+}
+export const q = v => encodeURIComponent(String(v));
+
+/* ---------- 로그인 (Supabase Auth) ---------- */
+export async function gotrue(path, { method = 'POST', body, token } = {}) {
+  const { base, key } = supa();
+  const r = await fetch(`${base}/auth/v1/${path}`, { method, headers: headers(key, token ? { Authorization: `Bearer ${token}` } : {}), body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  return { ok: r.ok, status: r.status, j };
+}
+export async function requireUser(req) {
+  const m = (req.headers.authorization || '').match(/^Bearer (.+)$/);
+  if (!m) throw fail(401, '로그인이 필요해요');
+  const { ok, j } = await gotrue('user', { method: 'GET', token: m[1] });
+  if (!ok || !j.id) throw fail(401, '로그인이 만료됐어요. 다시 로그인해 주세요');
+  return { id: j.id, email: j.email };
+}
+export async function optionalUser(req) { try { return await requireUser(req); } catch (e) { return null; } }
+
+/* ---------- 일정 연쇄 계산 ---------- */
+export const toMin = s => { if (!s) return null; const [h, m] = s.split(':').map(Number); return h * 60 + m; };
+export const fromMin = m => { m = ((m % 1440) + 1440) % 1440; return `${z(Math.floor(m / 60))}:${z(m % 60)}`; };
+// list: 같은 날짜의 1회성 일정(약속 시각 순). idx 일정이 delay분 늦을 때, 앞 일정 장소에서 출발하는 뒤 일정들을 몇 시로 미뤄야 하는지
+export function cascade(list, idx, delay) {
+  const out = []; let shift = delay;
+  for (let i = idx + 1; i < list.length && shift > 0; i++) {
+    const prev = list[i - 1], cur = list[i];
+    if (!cur.from_prev) break;
+    const assumed = !prev.end_time;
+    const prevEnd = (prev.end_time ? toMin(prev.end_time) : toMin(prev.arrive_time) + 60) + shift;
+    const late = prevEnd + cur.baseline_min - toMin(cur.arrive_time);
+    if (late <= 0) break;
+    const to = Math.ceil((toMin(cur.arrive_time) + late) / 5) * 5;
+    out.push({ id: cur.id, title: cur.name, from: cur.arrive_time, to: fromMin(to), late, assumed, contact: cur.contact_name || '' });
+    shift = to - toMin(cur.arrive_time);
+  }
+  return out;
 }
 
 /* ---------- 웹 푸시 ---------- */
@@ -73,4 +116,16 @@ export async function push(sub, payload) {
     if (e.statusCode === 404 || e.statusCode === 410) return 'gone';
     throw e;
   }
+}
+
+// 한 사용자의 모든 기기로 알림
+export async function pushUser(userId, payload) {
+  const ds = await db(`devices?user_id=eq.${q(userId)}&push=not.is.null&select=id,push`);
+  let sent = 0;
+  for (const d of ds) {
+    const r = await push(d.push, payload);
+    if (r === 'gone') await db(`devices?id=eq.${q(d.id)}`, { method: 'PATCH', body: { push: null } });
+    else sent++;
+  }
+  return sent;
 }
