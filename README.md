@@ -24,7 +24,9 @@
 ### 1. Supabase
 1. 새 프로젝트를 만들어요(Region: Seoul 추천).
 2. **SQL Editor**에 `supabase/schema.sql` 내용을 붙여 넣고 Run.
-3. **Project Settings > API**에서 복사해 둘 것
+3. 새 쿼리에 `supabase/migration-v2.sql` 내용을 붙여 넣고 Run. ※ 처음 설치할 때도 꼭 필요해요. 빼먹으면 일정·경로·말투 저장에서 오류가 나요
+4. **Authentication > Sign In / Providers > Email**에서 **Confirm email**을 끄세요(추천. 이유는 위 'v2로 업데이트하기' 2번 참고).
+5. **Project Settings > API**에서 복사해 둘 것
    - Project URL → `SUPABASE_URL`
    - secret 키(또는 service_role 키) → `SUPABASE_SERVICE_ROLE_KEY` ※ 절대 공개하면 안 되는 키예요
 
@@ -53,9 +55,11 @@ npx web-push generate-vapid-keys
 > 환경변수를 바꾼 뒤에는 Vercel에서 **Redeploy**해야 반영돼요.
 
 ### 4. 동작 확인
-브라우저에서 열어 보세요(주소는 본인 배포 주소로).
-- `https://YOUR-APP.vercel.app/api/search?q=강남역` → 장소 목록이 나오면 카카오 키 OK
-- `https://YOUR-APP.vercel.app/api/eta?ox=127.0276&oy=37.4979&dx=127.1059&dy=37.3595` → `sec` 값이 나오면 길찾기 OK
+장소 검색과 길찾기는 로그인한 사용자만 쓸 수 있어요(카카오 사용량 보호). 배포 주소를 열고 회원가입·로그인한 뒤 '지금 약속' 탭에서 확인하세요.
+- 회원가입·로그인이 되면 Supabase 키 OK
+- 약속 장소에 '강남역'을 입력해서 장소 목록이 나오면 카카오 키 OK
+- 장소와 출발지를 고르고 '도착 시간 확인'을 눌러 도착 시각이 나오면 길찾기 OK
+- `/api/search`, `/api/eta` 주소를 브라우저에 직접 열면 '로그인이 필요해요'가 나오는 게 정상이에요.
 - 오류가 나면 메시지에 카카오가 돌려준 이유가 함께 나와요(예: 401 = 키 문제, 권한 없음 = API 사용 설정 필요).
 
 ### 5. 10분마다 확인 켜기
