@@ -1,4 +1,4 @@
--- v3 업데이트: 출발 시각 알림, 여유 시간·막힘 알림 기준 설정, 일정의 소요시간 다시 확인, 일정의 이동 방식 선택, 끝난 일정의 소요시간 지우기, 1분마다 확인
+-- v3 업데이트: 출발 시각 알림, 여유 시간·막힘 알림 기준 설정, 일정의 소요시간 다시 확인, 일정의 이동 방식 선택, 끝난 일정의 소요시간 지우기, 1분마다 확인, 만날 사람 이름 저장
 -- Supabase > SQL Editor > 새 쿼리에 붙여 넣고 Run (여러 번 실행해도 괜찮아요)
 -- 순서: 이 SQL을 먼저 실행하고, 바로 이어서 새 코드를 배포(Merge)하세요.
 -- 비밀 키를 적을 곳은 없어요. 그대로 실행하면 돼요.
@@ -54,9 +54,26 @@ alter table routes add column if not exists usual_by_user boolean not null defau
 -- 일정: 이동 방식. 이미 등록한 일정은 모두 자동차(car)로 채워져요
 alter table routes add column if not exists mode text not null default 'car'; -- car(자동차), transit(대중교통), walk(도보), bike(자전거)
 
+-- 저장한 '만날 사람' 이름과 그 사람에게 마지막으로 쓴 말투
+create table if not exists contacts (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null,
+  name text not null,
+  tone text,                             -- polite·friend·short, 또는 't:' + tones.id
+  created_at timestamptz default now(),
+  updated_at timestamptz default now(),  -- 마지막으로 메시지를 보낸 시각(자동완성 순서)
+  unique (user_id, name)
+);
+-- 전에 '○○에게 쓴 말투'로 기억해 둔 사람은 저장한 이름으로 옮김
+insert into contacts (user_id, name, tone, updated_at)
+  select distinct on (user_id, contact_name) user_id, contact_name, 't:' || id, updated_at
+  from tones where contact_name <> '' order by user_id, contact_name, updated_at desc
+  on conflict (user_id, name) do nothing;
+
+alter table contacts      enable row level security;
 alter table user_settings enable row level security;
 alter table reminders     enable row level security;
-grant all on user_settings, reminders to service_role;
+grant all on user_settings, reminders, contacts to service_role;
 
 -- 이미 켜 둔 10분 간격 실행을 1분 간격으로 변경 (교통 확인은 서버가 계속 10분마다만 해요)
 do $$

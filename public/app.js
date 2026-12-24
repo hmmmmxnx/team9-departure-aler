@@ -261,7 +261,7 @@ function route() {
   if (!loggedIn && setDlg.open) setDlg.close();
   const v = location.hash.slice(1);
   const view = VIEWS.includes(v) ? v : 'late';
-  for (const [d, v] of [[ttDlg, 'plan'], [edDlg, 'plan'], [adDlg, 'plan'], [bdDlg, 'routine']]) if (d.open && (!loggedIn || view !== v)) d.close();
+  for (const [d, v] of [[ttDlg, 'plan'], [edDlg, 'plan'], [adDlg, 'plan'], [bdDlg, 'routine'], [ctDlg, 'late']]) if (d.open && (!loggedIn || view !== v)) d.close();
   for (const x of VIEWS) {
     $('#v-' + x).classList.toggle('hide', !loggedIn || x !== view);
     const t = $('#t-' + x); t.removeAttribute('aria-current'); if (x === view) t.setAttribute('aria-current', 'page');
@@ -290,7 +290,7 @@ async function doAuth(action) {
 }
 $('#auth-form').addEventListener('submit', e => { e.preventDefault(); doAuth('login'); });
 $('#au-signup').onclick = () => { if (!$('#auth-form').reportValidity()) return; doAuth('signup'); };
-function logout() { sess = null; Object.assign(AL, { buffer: 10, threshold: 10, reminders: [], loaded: false }); A.last = null; $('#a-out').classList.add('hide'); store.set('sess', null); route(); }
+function logout() { sess = null; TONES = []; CONTACTS = []; TONES_LOADED = false; Object.assign(A, { tone: null, pick: null, who: null }); Object.assign(AL, { buffer: 10, threshold: 10, reminders: [], loaded: false }); A.last = null; $('#a-out').classList.add('hide'); store.set('sess', null); route(); }
 $('#logout').onclick = logout;
 
 /* ---------- 말투 ---------- */
@@ -299,23 +299,62 @@ const BUILTIN = [
   ['friend', '친구에게', '{이름} 미안해 ㅠㅠ 차가 막혀서 {분}분 정도 늦을 것 같아! {도착}쯤 {장소} 도착해. 먼저 들어가 있어~'],
   ['short', '짧게', '{분}분 정도 늦어요. {도착}쯤 도착해요.']
 ];
-let TONES = [], TONES_LOADED = false;
+let TONES = [], CONTACTS = [], TONES_LOADED = false; // CONTACTS: 저장한 이름과 마지막으로 쓴 말투(최근에 쓴 순서)
 async function loadTones() {
   if (!sess || TONES_LOADED) return;
-  try { TONES = (await api('/api/tones')).tones; TONES_LOADED = true; } catch (e) {}
+  try { const r = await api('/api/tones'); TONES = r.tones; CONTACTS = r.contacts; TONES_LOADED = true; A.who = null; } catch (e) {}
 }
-const fill = (tpl, v) => tpl.split('{이름}').join(v.name).split('{장소}').join(v.place).split('{분}').join(String(v.late)).split('{도착}').join(v.eta);
+const reloadTones = () => { TONES_LOADED = false; return loadTones(); };
+const cleanName = s => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim().slice(0, 30); // 서버 tones.js와 같은 규칙
+const contactOf = name => CONTACTS.find(c => c.name === name);
+const nim = name => /님$/.test(name) ? name : name + '님'; // '팀장님'이 '팀장님님'이 되지 않게
+const fill = (tpl, v) => tpl.split('{이름}님').join(nim(v.name)).split('{이름}').join(v.name).split('{장소}').join(v.place).split('{분}').join(String(v.late)).split('{도착}').join(v.eta).split('{이동}').join(String(v.dur)).split('{약속}').join(v.appt);
 function toneList(contact) {
   const mine = TONES.filter(t => contact && t.contact_name === contact);
   const global = TONES.filter(t => !t.contact_name);
   const base = byCar() ? BUILTIN : BUILTIN.map(([k, l, t]) => [k, l, t.replace(/(길이|차가) 막혀서/, '이동이 늦어져서')]);
-  return [...mine.map(t => ['t:' + t.id, t.label, t.template]), ...base, ...global.map(t => ['t:' + t.id, t.label, t.template])];
+  return [...mine.map(t => ['t:' + t.id, t.label, t.template]), ...base, ['custom', '직접 작성', ''], ...global.map(t => ['t:' + t.id, t.label, t.template])];
 }
+
+/* ---------- 만날 사람 이름 자동완성 ---------- */
+// 한글은 자모로 풀어서 비교. '김미'까지만 쳐도 '김민지'가 계속 보이고, '민지'로도 '김민지'를 찾음
+const LEAD = [...'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ'];
+const VOWEL = 'ㅏ ㅐ ㅑ ㅒ ㅓ ㅔ ㅕ ㅖ ㅗ ㅗㅏ ㅗㅐ ㅗㅣ ㅛ ㅜ ㅜㅓ ㅜㅔ ㅜㅣ ㅠ ㅡ ㅡㅣ ㅣ'.split(' ');
+const TAIL = ['', ...'ㄱ ㄲ ㄱㅅ ㄴ ㄴㅈ ㄴㅎ ㄷ ㄹ ㄹㄱ ㄹㅁ ㄹㅂ ㄹㅅ ㄹㅌ ㄹㅍ ㄹㅎ ㅁ ㅂ ㅂㅅ ㅅ ㅆ ㅇ ㅈ ㅊ ㅋ ㅌ ㅍ ㅎ'.split(' ')];
+const jamo = s => [...s].map(c => { const n = c.charCodeAt(0) - 0xac00; return n < 0 || n > 11171 ? c : LEAD[Math.floor(n / 588)] + VOWEL[Math.floor(n % 588 / 28)] + TAIL[n % 28]; }).join('');
+const plain = s => cleanName(s).replace(/ /g, '').toLowerCase();
+// 이름의 몇 번째 글자부터 맞는지(앞에서 맞을수록 위에 보여 줌). 없으면 -1
+const matchAt = (name, key) => [...plain(name)].findIndex((c, i, a) => jamo(a.slice(i).join('')).startsWith(key));
+function suggest(inp) {
+  const box = document.createElement('ul'); box.className = 'res'; box.setAttribute('aria-label', '저장한 이름'); inp.after(box);
+  const close = () => { box.innerHTML = ''; };
+  const show = () => {
+    const key = jamo(plain(inp.value));
+    const list = key ? CONTACTS.map(c => [matchAt(c.name, key), c]).filter(x => x[0] >= 0).sort((a, b) => a[0] - b[0]).slice(0, 5) : [];
+    box.innerHTML = list.map(([, c]) => `<li class="nm"><button type="button" data-pick="${c.id}">${esc(c.name)}</button><button type="button" class="x" data-x="${c.id}" aria-label="저장한 이름 ${esc(c.name)} 지우기">×</button></li>`).join('');
+  };
+  inp.addEventListener('focus', () => loadTones());
+  inp.addEventListener('input', show);
+  inp.addEventListener('keydown', e => { if (e.key === 'Escape' && box.innerHTML) { e.preventDefault(); close(); } });
+  box.addEventListener('mousedown', e => e.preventDefault()); // 누르는 동안 입력칸과 키보드가 닫히지 않게
+  box.onclick = async e => {
+    const b = e.target.closest('button'), c = b && CONTACTS.find(x => x.id === (b.dataset.pick || b.dataset.x)); if (!c) return;
+    if (b.dataset.pick) { inp.value = c.name; inp.dispatchEvent(new Event('input')); close(); return; }
+    if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = '한 번 더 누르면 삭제'; b.removeAttribute('aria-label'); return; }
+    b.disabled = true;
+    try { await api('/api/tones?contact=' + c.id, null, 'DELETE'); await reloadTones(); toast(`'${c.name}' 이름과 말투 기억을 지웠어요`); if (A.last && !A.edited) renderA(); }
+    catch (err) { toast(err.message); }
+    show();
+  };
+  for (const ev of ['pointerdown', 'focusin']) document.addEventListener(ev, e => { if (e.target !== inp && !box.contains(e.target)) close(); });
+}
+for (const id of ['#a-name', '#p-contact', '#e-contact']) suggest($(id));
 
 /* ---------- A: 지금 약속 ---------- */
 const aDest = picker($('#a-dest'), { placeholder: '예: 강남역, 카페 이름' });
 const aOrigin = picker($('#a-origin'), { withGeo: true, placeholder: '비워 두면 현재 위치' });
-const A = { tone: null, last: null, edited: false, mode: 'car', plan: false }; // plan: '일정'에서 '늦는다고 알리기'로 넘어왔는지(출발 알림은 일정이 보냄)
+// draft: '직접 작성'에 적던 글(다른 말투를 눌러 봐도 이번 확인 동안 남김), pick: 직접 누른 말투, who: 말투를 맞춰 둔 사람(바뀌면 다시 고름), asked: 이번 확인에서 저장할지 이미 물어본 이름
+const A = { tone: null, pick: null, who: null, asked: null, draft: '', last: null, edited: false, mode: 'car', plan: false }; // plan: '일정'에서 '늦는다고 알리기'로 넘어왔는지(출발 알림은 일정이 보냄)
 const showAMode = () => chips($('#a-mode'), MODES, v => v === A.mode, v => { A.mode = v; });
 showAMode();
 const byCar = () => !A.last || A.last.mode === 'car';
@@ -341,7 +380,7 @@ async function checkA() {
     const r = await api(`/api/eta?ox=${o.x}&oy=${o.y}&dx=${d.x}&dy=${d.y}&mode=${mode}`);
     const now = new Date(), dur = Math.round(r.sec / 60), eta = new Date(now.getTime() + r.sec * 1000), appt = apptDate();
     const late = Math.ceil((eta - appt) / 60e3);
-    A.last = { mode, plan, dur, eta, appt, late, origin: o, dest: d, at: now, options: r.options || [] }; A.edited = false;
+    A.last = { mode, plan, dur, eta, appt, late, origin: o, dest: d, at: now, options: r.options || [] }; A.edited = false; A.asked = null; A.draft = '';
     log('check', { late: late > 0, appt: hm(appt) });
     const [, fresh] = await Promise.all([loadTones(), loadAlerts(true)]);
     const old = !plan && findReminder();
@@ -350,7 +389,7 @@ async function checkA() {
     renderA();
   } catch (e) { out.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
-function vars() { const L = A.last; return { name: $('#a-name').value.trim() || '상대', place: L.dest.name, late: L.late, eta: ko(L.eta) }; }
+function vars() { const L = A.last; return { name: cleanName($('#a-name').value) || '상대', place: L.dest.name, late: L.late, eta: ko(L.eta), dur: L.dur, appt: ko(L.appt) }; }
 const latestA = () => new Date(A.last.appt - A.last.dur * 60e3); // 늦어도 출발해야 하는 시각
 const minA = () => Math.max(1, A.last.dur);
 const sameAppt = () => AL.reminders.find(x => x.appt === +A.last.appt && x.appt > Date.now()); // 같은 시각의 예약은 하나만 둠
@@ -398,7 +437,7 @@ $('#a-out').addEventListener('click', async e => {
 });
 function renderA() {
   const L = A.last; if (!L) return;
-  const contact = $('#a-name').value.trim();
+  const contact = cleanName($('#a-name').value);
   const v = vars();
   let h = `<p class="muted">${esc(v.place)} · ${ko(L.appt)} 약속</p>
     <div class="big ${L.late > 0 ? 'late' : 'good'}">${L.late > 0 ? `약 ${L.late}분 늦어요` : L.late === 0 ? '딱 맞게 도착해요' : `${-L.late}분 여유 있어요`}</div>
@@ -408,15 +447,18 @@ function renderA() {
     <div class="row">${kmapBtn(L.origin, L.dest, L.mode)}</div>${KDIFF}`;
   const leave = L.late > 0 ? L.at : latestA();
   if (L.late > 0) {
-    const list = toneList(contact);
-    if (!A.tone || !list.some(t => t[0] === A.tone)) A.tone = list[0][0];
-    const tpl = list.find(t => t[0] === A.tone)[2];
+    const list = toneList(contact), known = contactOf(contact), has = k => list.some(t => t[0] === k);
+    // 사람이 바뀌면 그 사람에게 마지막으로 쓴 말투 → 직접 누른 말투 → 맨 앞 말투 순서로 고름
+    if (A.who !== contact || !has(A.tone)) A.tone = known && has(known.tone) ? known.tone : has(A.pick) ? A.pick : list[0][0];
+    A.who = contact;
+    const custom = A.tone === 'custom', text = custom ? A.draft : fill(list.find(t => t[0] === A.tone)[2], v);
+    if (custom) A.edited = !!A.draft;
     h += `<div class="box"><b>상대에게 미리 알리기</b>
       <div class="chips" id="a-tone" style="margin-top:10px"></div>
-      <textarea id="a-text" aria-label="보낼 메시지" style="margin-top:10px">${esc(fill(tpl, v))}</textarea>
+      <textarea id="a-text" aria-label="보낼 메시지" style="margin-top:10px"${custom ? ' placeholder="보낼 메시지를 편하게 적어 주세요"' : ''}>${esc(text)}</textarea>
       ${sendRow('late')}
       <div class="inline"><input type="text" id="a-tlabel" placeholder="이 문장을 말투로 저장 (예: 회사용)" maxlength="20"><button id="a-tsave" type="button">저장</button></div>
-      <p class="muted" style="font-size:13px;margin:6px 0 0">${contact ? `문장을 고쳐서 보내면 '${esc(contact)}에게 쓴 말투'로 기억해 둬요.` : '만날 사람 이름을 넣으면 그 사람에게 쓴 말투를 기억해 둬요.'}</p></div>`;
+      <p class="muted" style="font-size:13px;margin:6px 0 0">${known ? `'${esc(contact)}'에게 마지막으로 쓴 말투를 기억해요. 문장을 고쳐서 보내면 고친 문장도 기억해요.` : contact ? `보낸 뒤 이름을 저장하면 다음에 '${esc(contact)}'에게 보낼 때 이 말투로 준비해 드려요.` : '만날 사람 이름을 넣고 저장하면 그 사람에게 쓴 말투를 기억해요.'}</p></div>`;
   } else {
     h += `<div class="box">${departHTML(leave, ko)}${reminderHTML()}</div>`;
   }
@@ -426,26 +468,58 @@ function renderA() {
   $('#a-out').innerHTML = h;
   $('#a-again').onclick = checkA;
   if (L.late <= 0) return;
-  chips($('#a-tone'), toneList(contact).map(t => [t[0], t[1]]), x => x === A.tone, x => { A.tone = x; A.edited = false; renderA(); });
+  chips($('#a-tone'), toneList(contact).map(t => [t[0], t[1]]), x => x === A.tone, x => { A.tone = A.pick = x; A.edited = false; renderA(); });
   const ta = $('#a-text');
-  ta.oninput = () => { A.edited = true; };
+  ta.oninput = () => { A.edited = true; if (A.tone === 'custom') A.draft = ta.value; };
   $('#a-tsave').onclick = async () => {
     const label = $('#a-tlabel').value.trim(); if (!label) { toast('말투 이름을 적어 주세요'); return; }
-    try { await api('/api/tones', { action: 'save', label, text: ta.value, vars: vars() }); TONES_LOADED = false; await loadTones(); toast(`'${label}' 말투를 저장했어요`); renderA(); } catch (e) { toast(e.message); }
+    if (!ta.value.trim()) { toast('메시지를 먼저 적어 주세요'); ta.focus(); return; }
+    const text = ta.value;
+    try { const r = await api('/api/tones', { action: 'save', label, text, vars: vars() }); await reloadTones(); A.who = cleanName($('#a-name').value); A.tone = A.pick = 't:' + r.tone.id; keepText(text); toast(`'${label}' 말투를 저장했어요`); } catch (e) { toast(e.message); }
   };
 }
 $('#a-out').addEventListener('click', e => {
   const b = e.target.closest('[data-send][data-for="late"]'); if (!b) return;
+  if (!$('#a-text').value.trim()) { e.preventDefault(); toast('메시지를 먼저 적어 주세요'); $('#a-text').focus(); return; }
   if (b.dataset.send !== 'sms') e.preventDefault();
-  const ta = $('#a-text'), contact = $('#a-name').value.trim();
-  doSend(b, ta.value, async via => {
-    log('send', { via, tone: A.tone, edited: A.edited, late: A.last.late });
+  const m = { contact: cleanName($('#a-name').value), tone: A.tone, text: $('#a-text').value, edited: A.edited, vars: vars() };
+  doSend(b, m.text, async via => {
+    log('send', { via, tone: m.tone, edited: m.edited, late: m.vars.late });
+    await loadTones();
+    if (m.contact && TONES_LOADED && !contactOf(m.contact) && A.asked !== m.contact) askContact(m);
     try {
-      const r = await api('/api/tones', { action: 'sent', contact, tone: A.tone, text: ta.value, via, edited: A.edited, vars: vars() });
-      if (r.remembered) { TONES_LOADED = false; await loadTones(); toast(`'${r.remembered}'을 기억했어요`); }
+      const r = await api('/api/tones', { action: 'sent', ...m, via });
+      if (r.saved) await showRemembered(m);
+      if (r.remembered) toast(`'${r.remembered}'를 기억했어요`);
     } catch (err) {}
   });
 });
+// 말투를 저장한 뒤 화면을 새로 그려도 방금 쓴 글은 그대로 둠(저장된 틀로 채우면 '20분쯤'이 '23분쯤'으로 바뀌므로)
+function keepText(text) { A.edited = false; A.draft = ''; renderA(); $('#a-text').value = text; }
+// 기억한 말투를 화면에도 표시. 그사이 이름이나 문장을 바꿨으면 그대로 둠
+async function showRemembered(m) {
+  await reloadTones();
+  const ta = $('#a-text');
+  if (TONES_LOADED && ta && ta.value === m.text && cleanName($('#a-name').value) === m.contact) { keepText(m.text); }
+}
+/* 새 이름 저장 창: 저장하지 않은 이름으로 메시지를 보냈을 때. 취소하면 다음 확인 때 다시 물어봄 */
+const ctDlg = $('#ct');
+let ctMsg = null;
+function askContact(m) {
+  A.asked = m.contact; ctMsg = m;
+  $('#ct-title').textContent = `'${m.contact}' 이름을 저장할까요?`; $('#ct-msg').textContent = '';
+  if (!ctDlg.open) ctDlg.showModal();
+}
+$('#ct-no').onclick = () => ctDlg.close();
+$('#ct-yes').onclick = async () => {
+  const m = ctMsg; $('#ct-yes').disabled = true; $('#ct-msg').textContent = '';
+  try {
+    await api('/api/tones', { action: 'contact', ...m });
+    ctDlg.close(); toast(`'${m.contact}' 이름과 말투를 저장했어요`);
+    await showRemembered(m);
+  } catch (err) { $('#ct-msg').textContent = err.message; }
+  $('#ct-yes').disabled = false;
+};
 $('#a-check').onclick = () => { A.plan = false; checkA(); };
 $('#a-name').addEventListener('input', () => { if (A.last && !A.edited) renderA(); });
 function openLate({ dest, time, name, mode, plan }) {
@@ -793,7 +867,7 @@ function cascadeHTML(r, list, delay) {
   if (!cs.length) return list.some((x, i) => i > list.indexOf(r) && x.from_prev) ? '<p class="muted">뒤 일정은 그대로 둬도 괜찮아요.</p>' : '';
   log('cascade', { delay, count: cs.length });
   return '<p><b>뒤 일정은 이렇게 미루는 걸 추천해요</b></p>' + cs.map(c => {
-    P.postpone[c.id] = `${c.contact || ''}${c.contact ? '님, ' : ''}앞 일정이 늦어져서 ${c.title} 약속을 ${koHM(c.from)}에서 ${koHM(c.to)}로 미뤄도 괜찮을까요? 죄송해요.`;
+    P.postpone[c.id] = `${c.contact ? nim(c.contact) + ', ' : ''}앞 일정이 늦어져서 ${c.title} 약속을 ${koHM(c.from)}에서 ${koHM(c.to)}로 미뤄도 괜찮을까요? 죄송해요.`;
     return `<div class="box" style="margin-top:8px"><p>'${esc(c.title)}' ${esc(c.from)} → <b class="late">${esc(c.to)}</b> <span class="muted">(약 ${c.late}분 늦어짐${c.assumed ? ', 앞 일정 1시간 가정' : ''})</span></p>
       <div class="row"><button class="pri" data-move="${c.id}" data-to="${c.to}">${esc(c.to)}로 바꾸기</button></div>
       <textarea id="pp-${c.id}" aria-label="일정 미루기 메시지" style="min-height:80px;margin-top:8px">${esc(P.postpone[c.id])}</textarea>

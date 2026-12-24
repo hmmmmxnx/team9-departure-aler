@@ -43,6 +43,7 @@ label{display:block;font-weight:600;font-size:15px;margin:16px 0 6px}
 .res li button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;background:var(--soft);padding:10px 14px;min-height:52px}
 .res small{display:block;color:var(--mute);font-size:13px}
 .res li.muted,.res li.err{padding:10px 14px;background:var(--soft)}
+.nm{display:flex;background:var(--soft);border-bottom:1px solid var(--line)}.res .nm button{border-bottom:0}.res .nm .x{flex:none;width:auto;min-width:48px;text-align:center;color:var(--mute)}.res .nm .x[data-sure="1"]{color:var(--acc)}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chips button{min-height:40px;padding:0 13px;font-size:15px}
 .chips button[aria-pressed=true]{background:var(--ink);color:var(--card);border-color:var(--ink)}
@@ -129,7 +130,7 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
     <p class="muted">오늘 안에 있는 약속 하나를 바로 계산해 드려요. 지금 출발하면 언제 도착하는지, 언제 출발하면 좋은지 알 수 있어요. 다른 날 약속은 '일정' 탭에서 추가해 주세요.</p>
     <label>약속 장소</label><div id="a-dest"></div>
     <label for="a-time">약속 시각</label><input type="time" id="a-time">
-    <label for="a-name">만날 사람 <span class="muted">(메시지에 들어가요)</span></label><input type="text" id="a-name" placeholder="예: 민지" maxlength="20">
+    <label for="a-name">만날 사람 <span class="muted">(메시지에 들어가요)</span></label><input type="text" id="a-name" placeholder="예: 민지" maxlength="30" autocomplete="off">
     <label>출발지</label><div id="a-origin"></div>
     <label>이동 방식</label><div class="chips" id="a-mode" role="group" aria-label="이동 방식"></div>
     <button class="pri full" id="a-check">도착 시간 확인</button>
@@ -186,7 +187,7 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
   <label for="p-title">일정 이름</label><input type="text" id="p-title" placeholder="예: 팀 회의, 저녁 약속" maxlength="30">
   <label for="p-arrive">약속 시각</label><input type="time" id="p-arrive">
   <label for="p-end">끝나는 시각 <span class="muted">(선택 · 다음 일정 계산에 써요)</span></label><input type="time" id="p-end">
-  <label for="p-contact">만날 사람 <span class="muted">(선택)</span></label><input type="text" id="p-contact" placeholder="예: 민지" maxlength="30">
+  <label for="p-contact">만날 사람 <span class="muted">(선택)</span></label><input type="text" id="p-contact" placeholder="예: 민지" maxlength="30" autocomplete="off">
   <label>도착지</label><div id="p-dest"></div>
   <label class="check"><input type="checkbox" id="p-fromprev"> 앞 일정 장소에서 출발해요</label>
   <div id="p-origin-wrap"><label>출발지</label><div id="p-origin"></div></div>
@@ -219,7 +220,7 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
   <label for="e-date">날짜</label><input type="date" id="e-date">
   <label for="e-arrive">약속 시각</label><input type="time" id="e-arrive">
   <label for="e-end">끝나는 시각 <span class="muted">(선택)</span></label><input type="time" id="e-end">
-  <label for="e-contact">만날 사람 <span class="muted">(선택)</span></label><input type="text" id="e-contact" maxlength="30">
+  <label for="e-contact">만날 사람 <span class="muted">(선택)</span></label><input type="text" id="e-contact" maxlength="30" autocomplete="off">
   <label>도착지</label><div id="e-dest"></div>
   <label class="check"><input type="checkbox" id="e-fromprev"> 앞 일정 장소에서 출발해요</label>
   <div id="e-origin-wrap"><label>출발지</label><div id="e-origin"></div></div>
@@ -228,6 +229,13 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
   <p id="e-msg" class="muted" aria-live="polite" style="margin:12px 0 0"></p>
   <div class="row"><button type="button" class="ghost" id="e-cancel">취소</button><button type="submit" class="pri" id="e-save">저장</button></div>
 </form></dialog>
+<!-- 만날 사람 이름 저장 -->
+<dialog id="ct" aria-labelledby="ct-title" aria-describedby="ct-t"><div class="set">
+  <h2 id="ct-title" tabindex="-1" autofocus style="outline:none;overflow-wrap:anywhere;line-height:1.35"></h2>
+  <p id="ct-t" style="margin:8px 0 0">저장해 두면 다음에는 이름을 몇 글자만 적어도 바로 고를 수 있어요. 이분에게 쓴 말투도 기억해서 메시지를 미리 준비해 드려요.</p>
+  <p id="ct-msg" class="err" aria-live="polite" style="margin:8px 0 0"></p>
+  <div class="row"><button type="button" class="ghost" id="ct-no">취소</button><button type="button" class="pri" id="ct-yes">저장</button></div>
+</div></dialog>
 <!-- 시간표 -->
 <dialog id="tt" aria-labelledby="tt-title"><div class="set">
   <h2 id="tt-title">시간표</h2>
