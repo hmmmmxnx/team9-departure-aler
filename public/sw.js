@@ -7,12 +7,15 @@ self.addEventListener('push', e => {
   try { d = e.data.json(); } catch (err) { d = { body: e.data ? e.data.text() : '' }; }
   e.waitUntil(self.registration.showNotification(d.title || '출발 알림', {
     body: d.body || '', tag: d.tag, renotify: !!d.tag,
-    icon: '/icon-192.png', badge: '/icon-192.png', data: { url: d.url || '/' }
+    icon: '/icon-192.png', badge: '/icon-192.png', data: { url: d.url || '/', map: d.map },
+    actions: d.map ? [{ action: 'map', title: '카카오맵에서 경로 보기' }] : [] // 아이폰은 버튼을 지원하지 않아 알림을 누르면 앱에서 경로를 보여 줌
   }));
 });
 
 self.addEventListener('notificationclick', e => {
   e.notification.close();
+  const map = e.notification.data && e.notification.data.map;
+  if (e.action === 'map' && String(map).startsWith('https://map.kakao.com/')) { e.waitUntil(self.clients.openWindow(map)); return; }
   const url = (e.notification.data && e.notification.data.url) || '/';
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(ws => {
     for (const w of ws) { if ('focus' in w) { w.navigate(url); return w.focus(); } }

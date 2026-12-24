@@ -1,0 +1,70 @@
+-- v3 업데이트: 출발 시각 알림, 여유 시간·막힘 알림 기준 설정, 일정의 소요시간 다시 확인, 일정의 이동 방식 선택, 끝난 일정의 소요시간 지우기, 1분마다 확인
+-- Supabase > SQL Editor > 새 쿼리에 붙여 넣고 Run (여러 번 실행해도 괜찮아요)
+-- 순서: 이 SQL을 먼저 실행하고, 바로 이어서 새 코드를 배포(Merge)하세요.
+-- 비밀 키를 적을 곳은 없어요. 그대로 실행하면 돼요.
+
+-- 사용자별 설정
+create table if not exists user_settings (
+  user_id uuid primary key,
+  buffer_min int not null default 10,    -- 여유 시간(분). 건물 이동·주차 등을 위해 출발을 앞당기는 시간
+  threshold_min int not null default 10, -- '자주 가는 길'의 막힘 알림 기준(분). 평소보다 이만큼 이상 늘어나면 알림
+  updated_at timestamptz default now()
+);
+alter table user_settings add column if not exists threshold_min int not null default 10; -- 이 파일의 이전 버전을 이미 실행한 경우
+
+-- '지금 약속' 탭에서 예약한 출발 알림(약속 시각이 지나면 서버가 줄째로 지워요)
+create table if not exists reminders (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null,
+  dest_name text,
+  appt_at timestamptz not null,        -- 약속 시각
+  created_at timestamptz default now()
+);
+alter table reminders add column if not exists mode text not null default 'car'; -- car(자동차), transit(대중교통), walk(도보), bike(자전거)
+alter table reminders add column if not exists origin_name text;
+alter table reminders add column if not exists origin_x double precision;
+alter table reminders add column if not exists origin_y double precision;
+alter table reminders add column if not exists dest_x double precision;
+alter table reminders add column if not exists dest_y double precision;
+alter table reminders add column if not exists baseline_min int;            -- 예약할 때 화면에 보여 준 소요시간(분)
+alter table reminders add column if not exists last_min int;                -- 마지막으로 확인한 소요시간(분)
+alter table reminders add column if not exists alerted_min int;             -- 알림으로 마지막에 알려 준 소요시간(분)
+alter table reminders add column if not exists last_checked_at timestamptz; -- 마지막으로 확인한 시각(10분 간격 유지)
+alter table reminders add column if not exists depart_alert_key text;       -- 출발 알림을 보냈으면 약속 날짜·시각(중복 방지)
+-- 이 파일의 이전 버전을 이미 실행한 경우: 쓰지 않는 칸과, 출발지가 없어서 확인할 수 없는 예전 예약을 지움
+alter table reminders drop column if exists latest_at, drop column if exists sent_at;
+delete from reminders where baseline_min is null;
+create index if not exists reminders_appt_idx on reminders(appt_at);
+
+alter table routes add column if not exists depart_alert_key text;       -- 출발 알림을 보낸 일정 날짜·시각(중복 방지)
+alter table routes add column if not exists last_checked_at timestamptz; -- 교통을 마지막으로 확인한 시각(10분 간격 유지)
+
+alter table routes add column if not exists alerted_min int;             -- 일정(자동차·대중교통): 알림으로 마지막에 알려 준 소요시간(분)
+
+-- 끝난 일정의 소요시간을 지울 수 있게 빈 값을 허용(지우는 일은 서버가 1분마다 해요)
+alter table routes    alter column baseline_min drop not null;
+alter table routes    alter column depart_time  drop not null;
+-- 이용 기록에 이미 남아 있는 약속·일정의 소요시간 지우기(되돌릴 수 없어요)
+update events set data = data - 'dur' - 'baseline' where type in ('check', 'schedule_add') and (data ? 'dur' or data ? 'baseline');
+
+-- 자주 가는 길: 평소 소요시간을 사용자가 직접 적고, 꼭 지나는 곳을 넣을 수 있게
+alter table routes add column if not exists vias jsonb;                                -- 꼭 지나는 곳 [{name,x,y}] (최대 2곳)
+alter table routes add column if not exists usual_by_user boolean not null default false; -- 평소 소요시간을 사용자가 적었으면 true
+
+-- 일정: 이동 방식. 이미 등록한 일정은 모두 자동차(car)로 채워져요
+alter table routes add column if not exists mode text not null default 'car'; -- car(자동차), transit(대중교통), walk(도보), bike(자전거)
+
+alter table user_settings enable row level security;
+alter table reminders     enable row level security;
+grant all on user_settings, reminders to service_role;
+
+-- 이미 켜 둔 10분 간격 실행을 1분 간격으로 변경 (교통 확인은 서버가 계속 10분마다만 해요)
+do $$
+begin
+  if to_regclass('cron.job') is not null then
+    perform cron.alter_job(jobid, schedule := '* * * * *') from cron.job where jobname = 'team9-check-routes';
+  end if;
+end $$;
+
+-- 확인: 아래를 따로 실행해서 schedule 이 '* * * * *' 로 나오면 성공이에요
+-- select jobname, schedule, active from cron.job;
