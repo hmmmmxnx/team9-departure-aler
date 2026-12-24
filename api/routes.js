@@ -4,6 +4,7 @@
 //        카카오 예상과 많이 다르면 저장하지 않고 { confirm }을 돌려줌. 그래도 등록하려면 sure:true
 // POST   { kind:'once', mode, ... }      1회성(가변) 일정 등록. mode: car(기본)·transit·walk·bike
 // PATCH  { id, arrive_time }             일정 시각만 변경(뒤로 미루기)
+// PATCH  { id, end_time }                일정의 끝나는 시각만 변경(늦게 끝날 때). 이동 시간과 알림은 그대로
 // PATCH  { id, dest, date, arrive, ... }  일정 수정(등록할 때와 같은 항목을 모두 보냄)
 //        일정을 추가·수정·삭제하면 '앞 일정 장소에서 출발'하는 다른 일정의 출발지와 이동 시간도 다시 계산하고 { changed }로 알려 줌
 // PATCH  { id, usual }                   고정 경로의 평소 소요시간만 변경
@@ -176,6 +177,16 @@ export default handle(async (req, res) => {
       const done = await db(`routes?id=eq.${q(id)}&user_id=eq.${uid}&kind=neq.once&active=eq.true`, { method: 'PATCH', prefer: 'return=representation', body: { baseline_min: usualMin(usual), usual_by_user: true } });
       if (!done.length) throw fail(404, '경로를 찾지 못했어요');
       return res.json({ ok: true });
+    }
+    if (b.end_time !== undefined) {
+      if (!UUID.test(id || '') || !HHMM.test(b.end_time || '')) throw fail(400, '잘못된 요청이에요');
+      const mine = `routes?id=eq.${q(id)}&user_id=eq.${uid}&kind=eq.once&active=eq.true`;
+      const [r] = await db(mine);
+      if (!r) throw fail(404, '일정을 찾지 못했어요');
+      if (toMin(b.end_time) <= toMin(r.arrive_time)) throw fail(400, '끝나는 시각은 약속 시각보다 늦어야 해요');
+      const [saved] = await db(mine, { method: 'PATCH', prefer: 'return=representation', body: { end_time: b.end_time } });
+      if (!saved) throw fail(404, '일정을 찾지 못했어요');
+      return res.json({ ok: true, route: saved });
     }
     const full = !!b.dest;
     if (!UUID.test(id || '') || (!full && !HHMM.test(arrive_time || ''))) throw fail(400, '잘못된 요청이에요');

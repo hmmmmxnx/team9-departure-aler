@@ -79,6 +79,8 @@ label{display:block;font-weight:600;font-size:15px;margin:16px 0 6px}
 .etc{position:relative;font-size:16px}.etc input[type=date]{position:absolute;inset:0;width:100%;height:100%;min-height:0;padding:0;opacity:0;cursor:pointer}.etc:focus-within{outline:3px solid var(--acc);outline-offset:2px}
 .range{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;font-weight:600}.range button{flex:none}
 .casc{background:var(--soft);border-radius:12px;padding:12px;margin-top:10px;font-size:15px}.casc p{margin:4px 0}.opt{border-top:1px solid var(--line);margin-top:10px;padding-top:8px}.opt ol{margin:6px 0 0;padding-left:20px}.opt li{margin:3px 0;overflow-wrap:anywhere}
+.set #d-pick button{flex:1 1 auto;padding:0 10px}.set #d-pick [data-v=auto]{flex-basis:100%}
+.nx{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}.nx p{margin:0}details{margin-top:6px}summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var(--mute);font-size:14px;text-decoration:underline;text-underline-offset:3px}
 .inline{display:flex;gap:8px;margin-top:8px}.inline input{flex:1}
 .mins{display:flex;align-items:center;gap:8px}.mins input{flex:1}.mins span,.mins button{flex:none}
 .gear{position:absolute;top:-6px;right:16px;width:44px;padding:0;background:transparent;border-color:transparent;color:#f1f1f2}
@@ -145,7 +147,7 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
     <div class="days" role="group" aria-label="일정 날짜 고르기"><div id="p-days"></div><div class="etc"><span aria-hidden="true">다른<br>날짜</span><input type="date" id="p-date" aria-label="다른 날짜 고르기"></div></div>
     <div id="p-far"></div>
     <h2>내 일정</h2>
-    <p class="muted">앞 일정이 늦어지면 뒤 일정을 몇 시로 미루면 되는지 알려 드려요.</p>
+    <p class="muted">오늘 일정에서 '늦을 것 같아요'를 누르면 상대에게 알리고, 뒤 일정도 알맞은 시각으로 미룰 수 있어요.</p>
     <div class="row acts"><button type="button" class="pri" id="p-open">+ 일정 추가</button><button type="button" class="tbl hide" id="p-table">시간표로 볼래요</button></div>
     <div id="p-list"><p class="muted">불러오는 중…</p></div>
   </div>
@@ -229,6 +231,24 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
   <p id="e-msg" class="muted" aria-live="polite" style="margin:12px 0 0"></p>
   <div class="row"><button type="button" class="ghost" id="e-cancel">취소</button><button type="submit" class="pri" id="e-save">저장</button></div>
 </form></dialog>
+<!-- 늦을 것 같아요 -->
+<dialog id="ld" aria-labelledby="d-title"><div class="set">
+  <h2 id="d-title" tabindex="-1" autofocus style="outline:none;overflow-wrap:anywhere;line-height:1.35"></h2>
+  <p class="muted" id="d-sub" style="margin:2px 0 12px"></p>
+  <div class="chips" id="d-kind" role="group" aria-label="무엇이 늦어지나요?"></div>
+  <p id="d-q" style="margin:16px 0 8px;font-weight:600"></p>
+  <div class="chips" id="d-pick" role="group" aria-labelledby="d-q"></div>
+  <div class="mins hide" id="d-min-wrap" style="margin-top:8px"><input type="number" id="d-min" inputmode="numeric" min="1" max="300" step="1" placeholder="예: 45" aria-label="늦는 시간(분)"><span>분</span></div>
+  <div id="d-out" aria-live="polite"></div>
+  <div class="box hide" id="d-msg"><b>상대에게 미리 알리기</b>
+    <label for="d-name" style="margin-top:10px">만날 사람</label><input type="text" id="d-name" placeholder="예: 민지" maxlength="30" autocomplete="off">
+    <div class="chips" id="d-tone" role="group" aria-label="말투" style="margin-top:10px"></div>
+    <textarea id="d-text" aria-label="보낼 메시지" style="margin-top:10px"></textarea>
+    <div id="d-send"></div>
+  </div>
+  <div id="d-next"></div>
+  <button type="button" class="full" id="d-close">닫기</button>
+</div></dialog>
 <!-- 만날 사람 이름 저장 -->
 <dialog id="ct" aria-labelledby="ct-title" aria-describedby="ct-t"><div class="set">
   <h2 id="ct-title" tabindex="-1" autofocus style="outline:none;overflow-wrap:anywhere;line-height:1.35"></h2>
