@@ -1,7 +1,7 @@
 // 인터뷰 분석용 사용 기록: POST { device, type, data }
 import { handle, db, isDevice, optionalUser } from './_lib.js';
 
-const TYPES = ['check', 'send', 'route_add', 'route_edit', 'route_delete', 'push_on', 'open_from_alert', 'schedule_add', 'schedule_move', 'schedule_edit', 'cascade', 'calendar', 'login', 'signup', 'remind_on', 'remind_off', 'buffer_set', 'threshold_set'];
+const TYPES = ['check', 'send', 'route_add', 'route_edit', 'route_delete', 'push_on', 'push_off', 'open_from_alert', 'schedule_add', 'schedule_move', 'schedule_edit', 'schedule_end', 'cascade', 'calendar', 'login', 'signup', 'remind_on', 'remind_off', 'buffer_set', 'threshold_set', 'place_save'];
 
 export default handle(async (req, res) => {
   const { device, type, data } = req.body || {};

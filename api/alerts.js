@@ -2,16 +2,15 @@
 // GET    /api/alerts                         여유 시간 + 막힘 알림 기준 + 예약한 출발 알림
 // PUT    { buffer: 5|10|15|20 }              여유 시간 변경
 // PUT    { threshold: 5|10|15|20 }           막힘 알림 기준 변경
-// POST   { origin, dest, mode, appt, min }   '지금 약속' 출발 알림 예약 (origin·dest: {name,x,y}, appt: UTC 밀리초, min: 화면에 보여 준 소요시간)
+// POST   { origin, dest, mode, appt, min }   '지금 약속' 출발 알림 예약 (origin·dest: _lib.js의 '장소' 모양, appt: UTC 밀리초, min: 화면에 보여 준 소요시간)
 //        그 뒤 확인과 알림은 cron이 '일정'과 같은 규칙으로 함
 // DELETE /api/alerts?id=                     예약 취소
-import { handle, db, fail, num, q, requireUser, plannedMin, MODES, BUFFERS, DEFAULT_BUFFER, THRESHOLDS, DEFAULT_THRESHOLD } from './_lib.js';
+import { handle, db, fail, placeIn, q, requireUser, plannedMin, MODES, BUFFERS, DEFAULT_BUFFER, THRESHOLDS, DEFAULT_THRESHOLD } from './_lib.js';
 
-const pt = v => ({ name: String((v && v.name) || '').slice(0, 60), x: num(v && v.x), y: num(v && v.y) });
 // told: 출발 알림을 이미 보냈는지
 const out = r => ({
   id: r.id, mode: r.mode, appt: Date.parse(r.appt_at), min: plannedMin(r, r.last_min), told: !!r.depart_alert_key,
-  origin: { name: r.origin_name, x: r.origin_x, y: r.origin_y }, dest: { name: r.dest_name, x: r.dest_x, y: r.dest_y }
+  origin: r.origin, dest: r.dest
 });
 
 export default handle(async (req, res) => {
@@ -45,12 +44,12 @@ export default handle(async (req, res) => {
     const b = req.body || {}, appt = Number(b.appt), min = b.min;
     if (!MODES.includes(b.mode)) throw fail(400, '이동 방식을 다시 골라 주세요');
     if (!Number.isInteger(min) || min < 1 || min > 1440) throw fail(400, '이동 시간을 다시 확인해 주세요');
-    const o = pt(b.origin), d = pt(b.dest);
+    const origin = placeIn(b.origin), dest = placeIn(b.dest);
     if (!Number.isFinite(appt) || appt - now > 2 * 864e5) throw fail(400, '약속 시각이 올바르지 않아요');
     if (appt - min * 60e3 <= now) throw fail(400, '이미 출발했어야 하는 시각이에요. 지금 바로 출발하세요');
     const appt_at = new Date(appt).toISOString();
     const body = {
-      mode: b.mode, origin_name: o.name, origin_x: o.x, origin_y: o.y, dest_name: d.name || '약속 장소', dest_x: d.x, dest_y: d.y,
+      mode: b.mode, origin, dest,
       baseline_min: min, last_min: null, alerted_min: null, last_checked_at: null, depart_alert_key: null
     };
     // 같은 시각의 약속을 다시 예약하면 이전 예약을 바꿈

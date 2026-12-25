@@ -31,7 +31,7 @@ export default handle(async (req, res) => {
     r = await gotrue('token?grant_type=refresh_token', { body: { refresh_token } });
   } else throw fail(400, '잘못된 요청이에요');
 
-  if (!r.ok) throw fail(r.status >= 500 ? 502 : 400, ko(r.j));
+  if (!r.ok) throw fail(r.status >= 500 ? 502 : r.status === 429 ? 429 : 400, ko(r.j)); // 화면은 400일 때만 로그인이 만료된 것으로 봄
   const j = r.j;
   res.json({
     access_token: j.access_token, refresh_token: j.refresh_token,

@@ -90,6 +90,41 @@ export async function eta({ ox, oy, dx, dy, departAt = null, vias = [] }) {
   return { sec: rt.summary.duration, meters: rt.summary.distance, future: !!future };
 }
 
+/* ---------- 장소 ---------- */
+// 카카오 이용 정책: 검색으로 받은 장소 이름·주소·좌표는 DB에 저장할 수 없고, 장소 ID와 사용자가 직접 적은 글자만 저장할 수 있음
+// 그래서 장소는 아래 두 모양으로만 저장하고, 좌표가 필요할 때마다 저장한 검색어로 다시 검색해 ID가 같은 곳을 찾아 쓰고 버림
+//   검색해서 고른 장소: { name, word, id }  name: 사용자가 붙인 이름이나 검색어, word: 사용자가 적은 검색어, id: 카카오 장소 ID
+//   현재 위치(기기 GPS): { name, x, y }      카카오에서 받은 값이 아니라서 좌표를 저장함
+const tidy = (v, n) => String(v || '').normalize('NFC').replace(/\s+/g, ' ').trim().slice(0, n);
+export function placeIn(v) {
+  if (!v || typeof v !== 'object') throw fail(400, '장소를 다시 골라 주세요');
+  // 예전 화면은 카카오 좌표를 gps 표시 없이 보냄. 저장하면 안 되므로 받지 않음
+  if (v.id === undefined && v.gps !== true) throw fail(400, '앱이 새로 바뀌었어요. 화면을 새로고침한 뒤 장소를 다시 골라 주세요');
+  if (v.id === undefined) return { name: tidy(v.name, 60) || '현재 위치', x: num(v.x), y: num(v.y) };
+  const id = String(v.id), word = tidy(v.word, 60);
+  if (!/^\d{1,20}$/.test(id) || word.length < 2) throw fail(400, '장소를 검색해서 다시 골라 주세요');
+  return { name: tidy(v.name, 60) || word, word, id };
+}
+export const samePlace = (a, b) => !!a && !!b && (a.id || b.id ? a.id === b.id : Math.abs(a.x - b.x) < 5e-5 && Math.abs(a.y - b.y) < 5e-5); // 좌표는 약 5m
+export const searchPlaces = (word, size, page = 1) => kakao(`https://dapi.kakao.com/v2/local/search/keyword.json?size=${size}&page=${page}&query=${encodeURIComponent(word)}`);
+// 저장한 장소의 지금 좌표. 돌려준 값은 계산에만 쓰고 저장하지 말 것
+export async function locate(p) {
+  if (!p) throw fail(422, '장소를 다시 골라 주세요');
+  if (!p.id) return { x: p.x, y: p.y };
+  for (let page = 1; page <= 3; page++) { // 카카오는 45개까지만 보여 줌
+    const j = await searchPlaces(p.word, 15, page), d = (j.documents || []).find(k => String(k.id) === p.id);
+    if (d) return { x: +d.x, y: +d.y, live: d.place_name };
+    if (!j.meta || j.meta.is_end) break;
+  }
+  throw fail(422, `카카오에서 '${p.name}' 장소를 찾지 못했어요. 장소를 다시 골라 주세요`);
+}
+// 같은 장소는 한 번만 찾음. 한 번의 요청 안에서만 쓰고 버림
+export function finder() {
+  const seen = new Map();
+  const find = p => { if (!p || !p.id) return locate(p); const k = p.id + p.word; if (!seen.has(k)) seen.set(k, locate(p)); return seen.get(k); };
+  return async r => { const [o, d] = await Promise.all([find(r.origin), find(r.dest)]); return { ox: o.x, oy: o.y, dx: d.x, dy: d.y }; };
+}
+
 /* ---------- 대중교통·도보·자전거 (카카오맵 경로 조회) ---------- */
 // 문서: https://developers.kakao.com/docs/ko/kakaomap/rest-api  출발 시각을 넣는 칸이 없어서 조회한 시점의 결과만 알 수 있음
 const routing = (kind, { ox, oy, dx, dy }) => kakao(`https://dapi.kakao.com/v2/routing/${kind}?start_x=${ox}&start_y=${oy}&end_x=${dx}&end_y=${dy}`);
@@ -173,11 +208,11 @@ export function isNight(a, b) {
   return t < 7 * 3600e3 || b - a > 864e5 - t;
 }
 
-// 카카오맵 길찾기 링크(화면 app.js의 kmapBtn과 같은 형식). r: 일정
+// 카카오맵 길찾기 링크(화면 app.js의 kmapBtn과 같은 형식). r: 일정, p: 방금 찾은 좌표(finder)
 const KMAP_BY = { car: 'car', transit: 'traffic', walk: 'walk', bike: 'bicycle' };
-export function kmapUrl(r) {
+export function kmapUrl(r, p) {
   const pt = (name, x, y, or) => `${encodeURIComponent([...String(name || '').replace(/[,/\\]+/g, ' ')].slice(0, 20).join('').trim() || or)},${y},${x}`;
-  return `https://map.kakao.com/link/by/${KMAP_BY[r.mode] || 'car'}/${pt(r.origin_name, r.origin_x, r.origin_y, '출발지')}/${pt(r.dest_name, r.dest_x, r.dest_y, '도착지')}`;
+  return `https://map.kakao.com/link/by/${KMAP_BY[r.mode] || 'car'}/${pt(r.origin.name, p.ox, p.oy, '출발지')}/${pt(r.dest.name, p.dx, p.dy, '도착지')}`;
 }
 
 /* ---------- Supabase (REST) ---------- */
@@ -210,7 +245,8 @@ export async function gotrue(path, { method = 'POST', body, token } = {}) {
 export async function requireUser(req) {
   const m = (req.headers.authorization || '').match(/^Bearer (.+)$/);
   if (!m) throw fail(401, '로그인이 필요해요');
-  const { ok, j } = await gotrue('user', { method: 'GET', token: m[1] });
+  const { ok, status, j } = await gotrue('user', { method: 'GET', token: m[1] }).catch(e => { console.error('gotrue', e); return { ok: false, status: 503, j: {} }; });
+  if (status >= 500 || status === 429) throw fail(503, '로그인을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요'); // 로그인 서버의 일시적인 문제. 401로 답하면 화면이 로그아웃함
   if (!ok || !j.id) throw fail(401, '로그인이 만료됐어요. 다시 로그인해 주세요');
   return { id: j.id, email: j.email };
 }
@@ -219,18 +255,20 @@ export async function optionalUser(req) { try { return await requireUser(req); }
 /* ---------- 일정 연쇄 계산 ---------- */
 export const toMin = s => { if (!s) return null; const [h, m] = s.split(':').map(Number); return h * 60 + m; };
 export const fromMin = m => { m = ((m % 1440) + 1440) % 1440; return `${z(Math.floor(m / 60))}:${z(m % 60)}`; };
+// 끝나는 시각(그날 0시부터 센 분). 안 적었으면 1시간 뒤, 약속 시각보다 이르면 다음 날(1440분 이상). 화면 app.js와 같은 규칙
+export const endMin = r => r.end_time ? toMin(r.end_time) + (toMin(r.end_time) <= toMin(r.arrive_time) ? 1440 : 0) : toMin(r.arrive_time) + 60;
 // list: 같은 날짜의 1회성 일정(약속 시각 순). idx 일정이 delay분 늦을 때, 앞 일정 장소에서 출발하는 뒤 일정들을 몇 시로 미뤄야 하는지
-export function cascade(list, idx, delay) {
+// minOf: 뒤 일정의 이동 시간(plannedMin으로 구한 최신 값), over: 밤 12시를 넘겨야 해서 시각을 추천할 수 없음
+export function cascade(list, idx, delay, minOf) {
   const out = []; let shift = delay;
   for (let i = idx + 1; i < list.length && shift > 0; i++) {
     const prev = list[i - 1], cur = list[i];
     if (!cur.from_prev || cur.baseline_min == null) break; // 끝난 일정은 소요시간을 지웠음
     const assumed = !prev.end_time;
-    const prevEnd = (prev.end_time ? toMin(prev.end_time) : toMin(prev.arrive_time) + 60) + shift;
-    const late = prevEnd + cur.baseline_min - toMin(cur.arrive_time);
+    const late = endMin(prev) + shift + minOf(cur) - toMin(cur.arrive_time);
     if (late <= 0) break;
     const to = Math.ceil((toMin(cur.arrive_time) + late) / 5) * 5;
-    out.push({ id: cur.id, title: cur.name, from: cur.arrive_time, to: fromMin(to), late, assumed, contact: cur.contact_name || '' });
+    out.push({ id: cur.id, title: cur.name, from: cur.arrive_time, to: fromMin(to), over: to >= 1440, late, assumed, contact: cur.contact_name || '' });
     shift = to - toMin(cur.arrive_time);
   }
   return out;

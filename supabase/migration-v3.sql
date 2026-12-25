@@ -1,7 +1,8 @@
--- v3 업데이트: 출발 시각 알림, 여유 시간·막힘 알림 기준 설정, 일정의 소요시간 다시 확인, 일정의 이동 방식 선택, 끝난 일정의 소요시간 지우기, 1분마다 확인, 만날 사람 이름 저장
+-- v3 업데이트: 출발 시각 알림, 여유 시간·막힘 알림 기준 설정, 일정의 소요시간 다시 확인, 일정의 이동 방식 선택, 끝난 일정의 소요시간 지우기, 1분마다 확인, 만날 사람 이름 저장, 자주 쓰는 장소 저장, 카카오에서 받은 장소 이름·좌표 지우기
 -- Supabase > SQL Editor > 새 쿼리에 붙여 넣고 Run (여러 번 실행해도 괜찮아요)
 -- 순서: 이 SQL을 먼저 실행하고, 바로 이어서 새 코드를 배포(Merge)하세요.
 -- 비밀 키를 적을 곳은 없어요. 그대로 실행하면 돼요.
+-- 주의: 이미 등록한 일정·경로의 장소 이름과 좌표가 지워지고 되돌릴 수 없어요(카카오 정책상 저장할 수 없는 정보). 사용자가 앱에서 장소를 다시 골라야 해요.
 
 -- 사용자별 설정
 create table if not exists user_settings (
@@ -16,24 +17,22 @@ alter table user_settings add column if not exists threshold_min int not null de
 create table if not exists reminders (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null,
-  dest_name text,
   appt_at timestamptz not null,        -- 약속 시각
   created_at timestamptz default now()
 );
 alter table reminders add column if not exists mode text not null default 'car'; -- car(자동차), transit(대중교통), walk(도보), bike(자전거)
-alter table reminders add column if not exists origin_name text;
-alter table reminders add column if not exists origin_x double precision;
-alter table reminders add column if not exists origin_y double precision;
-alter table reminders add column if not exists dest_x double precision;
-alter table reminders add column if not exists dest_y double precision;
+alter table reminders add column if not exists origin jsonb;               -- 장소. 모양은 아래 '장소 저장 방식' 참고
+alter table reminders add column if not exists dest jsonb;
 alter table reminders add column if not exists baseline_min int;            -- 예약할 때 화면에 보여 준 소요시간(분)
 alter table reminders add column if not exists last_min int;                -- 마지막으로 확인한 소요시간(분)
 alter table reminders add column if not exists alerted_min int;             -- 알림으로 마지막에 알려 준 소요시간(분)
 alter table reminders add column if not exists last_checked_at timestamptz; -- 마지막으로 확인한 시각(10분 간격 유지)
 alter table reminders add column if not exists depart_alert_key text;       -- 출발 알림을 보냈으면 약속 날짜·시각(중복 방지)
 -- 이 파일의 이전 버전을 이미 실행한 경우: 쓰지 않는 칸과, 출발지가 없어서 확인할 수 없는 예전 예약을 지움
-alter table reminders drop column if exists latest_at, drop column if exists sent_at;
-delete from reminders where baseline_min is null;
+alter table reminders drop column if exists latest_at, drop column if exists sent_at,
+  drop column if exists origin_name, drop column if exists origin_x, drop column if exists origin_y,
+  drop column if exists dest_name, drop column if exists dest_x, drop column if exists dest_y;
+delete from reminders where baseline_min is null or origin is null or dest is null;
 create index if not exists reminders_appt_idx on reminders(appt_at);
 
 alter table routes add column if not exists depart_alert_key text;       -- 출발 알림을 보낸 일정 날짜·시각(중복 방지)
@@ -47,8 +46,17 @@ alter table routes    alter column depart_time  drop not null;
 -- 이용 기록에 이미 남아 있는 약속·일정의 소요시간 지우기(되돌릴 수 없어요)
 update events set data = data - 'dur' - 'baseline' where type in ('check', 'schedule_add') and (data ? 'dur' or data ? 'baseline');
 
+-- 장소 저장 방식: 카카오에서 받은 이름·좌표는 저장할 수 없어서 사용자가 적은 글자와 장소 ID만 저장하고, 필요할 때마다 다시 검색해요
+--   검색해서 고른 장소 {"name":"집","word":"사용자가 적은 검색어","id":"카카오 장소 ID"} / 현재 위치(기기 GPS) {"name":"현재 위치","x":..,"y":..}
+alter table routes add column if not exists origin jsonb;
+alter table routes add column if not exists dest jsonb;
+alter table routes
+  drop column if exists origin_name, drop column if exists origin_x, drop column if exists origin_y,
+  drop column if exists dest_name, drop column if exists dest_x, drop column if exists dest_y;
+
 -- 자주 가는 길: 평소 소요시간을 사용자가 직접 적고, 꼭 지나는 곳을 넣을 수 있게
-alter table routes add column if not exists vias jsonb;                                -- 꼭 지나는 곳 [{name,x,y}] (최대 2곳)
+alter table routes add column if not exists vias jsonb;                                -- 꼭 지나는 곳 [장소, 장소] (최대 2곳)
+update routes set vias = null where origin is null and vias is not null; -- 이 파일의 이전 버전에서 좌표로 저장한 값
 alter table routes add column if not exists usual_by_user boolean not null default false; -- 평소 소요시간을 사용자가 적었으면 true
 
 -- 일정: 이동 방식. 이미 등록한 일정은 모두 자동차(car)로 채워져요
@@ -70,10 +78,21 @@ insert into contacts (user_id, name, tone, updated_at)
   from tones where contact_name <> '' order by user_id, contact_name, updated_at desc
   on conflict (user_id, name) do nothing;
 
+-- 자주 쓰는 장소('집', '회사' 등). 사용자가 지우면 줄째로 지워져요
+create table if not exists places (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null,
+  label text not null,                   -- 사용자가 붙인 이름
+  place jsonb not null,                  -- {"word":..,"id":..} 또는 현재 위치 {"x":..,"y":..}
+  created_at timestamptz default now(),
+  unique (user_id, label)
+);
+
+alter table places        enable row level security;
 alter table contacts      enable row level security;
 alter table user_settings enable row level security;
 alter table reminders     enable row level security;
-grant all on user_settings, reminders, contacts to service_role;
+grant all on user_settings, reminders, contacts, places to service_role;
 
 -- 이미 켜 둔 10분 간격 실행을 1분 간격으로 변경 (교통 확인은 서버가 계속 10분마다만 해요)
 do $$

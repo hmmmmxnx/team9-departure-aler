@@ -20,24 +20,35 @@ store.set('device2', device);
 
 /* ---------- 로그인 세션 ---------- */
 let sess = store.get('sess');
+const net = (path, opt) => fetch(path, opt).catch(() => { throw new Error('인터넷 연결을 확인해 주세요. 연결되면 다시 시도해 주세요.'); });
 async function raw(path, body) {
-  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const r = await net(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || `오류가 났어요 (${r.status})`);
+  if (!r.ok) throw Object.assign(new Error(j.error || `오류가 났어요 (${r.status})`), { status: r.status });
   return j;
+}
+// 로그인 연장. 여러 요청이 한꺼번에 불러도 한 번만 보냄. 서버가 로그인이 끝났다고 답할 때(400)만 로그아웃하고, 연결 문제나 서버의 일시적인 오류면 로그인을 유지함
+let renewing = null;
+async function renew() {
+  const old = sess;
+  try {
+    const s = await raw('/api/auth', { action: 'refresh', refresh_token: old.refresh_token });
+    if (sess === old) { sess = s; store.set('sess', sess); } // 기다리는 동안 로그아웃했으면 되살리지 않음
+  } catch (e) {
+    if (sess !== old) return;
+    if (e.status === 400) { logout(); return; }
+    if (old.expires_at * 1000 <= Date.now()) throw e.status ? new Error('로그인을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.') : e; // 아직 남아 있으면 그대로 씀
+  }
 }
 async function token() {
   if (!sess) return null;
-  if (sess.expires_at * 1000 - Date.now() < 60e3) {
-    try { sess = await raw('/api/auth', { action: 'refresh', refresh_token: sess.refresh_token }); store.set('sess', sess); }
-    catch (e) { logout(); return null; }
-  }
-  return sess.access_token;
+  if (sess.expires_at * 1000 - Date.now() < 60e3) await (renewing ||= renew().finally(() => { renewing = null; }));
+  return sess && sess.access_token;
 }
 async function api(path, body, method, retry = true) {
   const t = await token();
   const h = {}; if (body) h['Content-Type'] = 'application/json'; if (t) h.Authorization = 'Bearer ' + t;
-  const r = await fetch(path, { method: method || (body ? 'POST' : 'GET'), headers: h, body: body ? JSON.stringify(body) : undefined });
+  const r = await net(path, { method: method || (body ? 'POST' : 'GET'), headers: h, body: body ? JSON.stringify(body) : undefined });
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && sess && retry) { sess.expires_at = 0; return api(path, body, method, false); }
   if (r.status === 401 && sess) { logout(); }
@@ -66,7 +77,7 @@ const AL = { buffer: 10, threshold: 10, reminders: [], loaded: false };
 async function loadAlerts(fresh) {
   if (!sess) return false;
   if (AL.loaded && !fresh) return true;
-  try { Object.assign(AL, await api('/api/alerts'), { loaded: true }); return true; } catch (e) { return false; }
+  try { Object.assign(AL, await api('/api/alerts'), { loaded: true }); showBell(); return true; } catch (e) { return false; }
 }
 function departPlan(latest) {
   const t = +latest;
@@ -95,7 +106,7 @@ const setMsg = (s, t, err) => { s.msg.className = err ? 'err' : 'muted'; s.msg.t
 // 고른 값을 표시. 아직 불러오지 못했거나 저장하는 중이면 누를 수 없게 함
 const markSet = s => { for (const b of s.el.children) { b.setAttribute('aria-pressed', String(AL.loaded && +b.dataset.set === AL[s.key])); b.disabled = !AL.loaded || !!s.busy; } };
 $('#set-open').onclick = async () => {
-  setDlg.showModal(); markSet(BUF); setMsg(BUF, ''); testMsg(''); pushState();
+  setDlg.showModal(); setDlg.scrollTop = 0; markSet(BUF); setMsg(BUF, ''); testMsg(''); pushState(); if (PLACES_LOADED) showPlaces(); else loadPlaces();
   if (AL.loaded) return;
   setMsg(BUF, '불러오는 중…');
   await loadAlerts();
@@ -216,38 +227,157 @@ document.addEventListener('click', e => {
   log('calendar', { type: b.dataset.cal, count: evs.length });
 });
 
-/* ---------- 장소 선택 ---------- */
-function picker(root, { withGeo, placeholder }) {
-  root.innerHTML = `<div class="pick"><input type="search" placeholder="${placeholder}" enterkeyhint="search" autocomplete="off">${withGeo ? '<button type="button" class="geo">현재 위치</button>' : ''}</div><div class="sel"></div><ul class="res"></ul>`;
-  const inp = root.querySelector('input'), res = root.querySelector('.res'), sel = root.querySelector('.sel');
-  let timer, val = null, items = [];
-  const set = v => { val = v; sel.innerHTML = v ? `선택됨: <b>${esc(v.name)}</b>` : ''; res.innerHTML = ''; };
-  async function search() {
-    const q = inp.value.trim();
-    if (q.length < 2) { res.innerHTML = ''; return; }
-    try {
-      items = (await api('/api/search?q=' + encodeURIComponent(q))).items;
-      res.innerHTML = items.length
-        ? items.map((p, i) => `<li><button type="button" data-i="${i}"><b>${esc(p.name)}</b><small>${esc(p.addr)}</small></button></li>`).join('')
-        : '<li class="muted">검색 결과가 없어요</li>';
-    } catch (e) { res.innerHTML = `<li class="err">${esc(e.message)}</li>`; }
+/* ---------- 장소 ---------- */
+// 카카오에서 받은 이름·좌표는 저장할 수 없어서, 사용자가 적은 글자와 장소 ID만 서버에 보냄(서버 _lib.js의 '장소'와 같은 모양)
+// 검색한 장소: { name, word, id }, 현재 위치: { name, x, y }. 화면에서는 방금 찾은 x·y와 실제 이름(live)을 붙여 쓰고, 앱을 닫으면 사라짐
+// name은 언제나 사용자가 적은 글자라서 메시지·캘린더·일정에는 name만 쓸 것
+const toSave = v => (v.id ? { name: v.name, word: v.word, id: v.id } : { name: v.name, x: v.x, y: v.y, gps: true }); // gps: 휴대폰으로 잰 위치라는 표시(서버는 저장하지 않고 확인만 함)
+const samePlace = (a, b) => (a.id || b.id ? a.id === b.id : Math.abs(a.x - b.x) < 5e-5 && Math.abs(a.y - b.y) < 5e-5); // 좌표는 약 5m
+const SPOTS = new Map(); // 이 화면을 켜 둔 동안만 기억(1시간)
+async function locate(v) {
+  if (v.x != null) return v;
+  if (!v.id) throw new Error('장소를 다시 골라 주세요.');
+  const key = v.id + v.word; let s = SPOTS.get(key);
+  if (!s || Date.now() - s.at > 3600e3) {
+    s = { at: Date.now(), got: api(`/api/search?id=${encodeURIComponent(v.id)}&word=${encodeURIComponent(v.word)}`) }; SPOTS.set(key, s);
+    s.got.catch(() => { if (SPOTS.get(key) === s) SPOTS.delete(key); });
   }
-  res.onclick = e => { const b = e.target.closest('button[data-i]'); if (b) { const p = items[+b.dataset.i]; inp.value = p.name; set(p); } };
-  inp.addEventListener('input', () => { val = null; sel.innerHTML = ''; clearTimeout(timer); timer = setTimeout(search, 350); });
-  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(timer); search(); } });
+  return Object.assign(v, await s.got);
+}
+
+/* ---------- 자주 쓰는 장소 ---------- */
+// { id, label: 사용자가 붙인 이름('집'), place: { word, id } 또는 { x, y } }
+let PLACES = [], PLACES_LOADED = false;
+const PICKERS = []; // 저장한 장소가 바뀌면 '선택됨' 표시를 다시 그릴 장소 칸
+async function loadPlaces(fresh) {
+  if (!sess || (PLACES_LOADED && !fresh)) return;
+  try { const { places } = await api('/api/search?saved=1'); if (!sess) return; PLACES = places; PLACES_LOADED = true; } catch (e) {}
+  showPlaces();
+}
+const placeOf = v => PLACES.find(p => samePlace(p.place, v));
+const placeText = p => (!p.place.id ? '내 위치로 저장' : p.place.word !== p.label ? p.place.word : '');
+function showPlaces() {
+  PICKERS.forEach(p => p.refresh());
+  $('#pl-new').classList.toggle('hide', !PLACES_LOADED);
+  $('#set-places').innerHTML = !PLACES_LOADED ? '<p class="err" style="margin:0">저장한 장소를 불러오지 못했어요. 닫았다가 다시 열어 주세요.</p>'
+    : PLACES.map(p => `<div class="pl"><div><b>${esc(p.label)}</b> <span class="muted">${esc(placeText(p))}</span></div><button type="button" class="small" data-pe="${p.id}" aria-label="${esc(p.label)} 변경">변경</button><button type="button" class="small" data-pd="${p.id}" aria-label="${esc(p.label)} 삭제">삭제</button></div>`).join('') || '<p class="muted" style="margin:0">아직 저장한 장소가 없어요.</p>';
+}
+
+/* ---------- 장소 선택 ---------- */
+// plain: 저장한 장소 목록과 저장 버튼을 보여 주지 않음(자주 쓰는 장소를 저장하는 창)
+function picker(root, { withGeo, placeholder, plain: bare }) {
+  root.innerHTML = `<div class="pick"><input type="search" placeholder="${placeholder}" enterkeyhint="search" autocomplete="off">${withGeo ? '<button type="button" class="geo">현재 위치</button>' : ''}</div><div class="sel"></div><ul class="res mine" aria-label="자주 쓰는 장소"></ul><ul class="res found"></ul>`;
+  const inp = root.querySelector('input'), res = root.querySelector('.found'), sel = root.querySelector('.sel'), mine = root.querySelector('.mine');
+  let timer, val = null, items = [], word = '', seq = 0; // word: 지금 보이는 결과를 찾은 검색어
+  // seq: 장소를 고르거나 글자를 고친 뒤에 늦게 온 검색 결과를 버림
+  const showSel = () => {
+    const p = val && !bare && placeOf(val);
+    const real = val && (val.live || (p ? placeText(p) : val.name));
+    sel.innerHTML = !val ? '' : p ? `선택됨: <b>${esc(p.label)}</b>${real && real !== p.label ? ` (${esc(real)})` : ''}`
+      : `선택됨: <b>${esc(real)}</b>${!bare && PLACES_LOADED ? ' <button type="button" class="keep">자주 쓰는 장소로 저장</button>' : ''}`;
+  };
+  const hideMine = () => { mine.innerHTML = ''; };
+  const set = v => { seq++; clearTimeout(timer); val = v; showSel(); res.innerHTML = ''; hideMine();
+    if (v && v.id && !v.live) locate(v).then(() => { if (val === v) showSel(); }, e => { if (val === v) sel.innerHTML = `<span class="err">${esc(e.message)}</span>`; }); // 실제 이름을 보여 주고, 없어진 장소면 알림
+  };
+  // 비어 있거나 이미 고른 칸을 누르면 모두, 글자를 적으면 맞는 장소만. 한 글자만 적어도 찾음
+  function showMine() {
+    if (bare) return;
+    const key = val ? '' : jamo(plain(inp.value));
+    mine.innerHTML = PLACES.filter(p => !key || matchAt(p.label, key) >= 0 || matchAt(p.place.word || '', key) >= 0)
+      .map(p => `<li><button type="button" data-p="${p.id}"><b>${esc(p.label)}</b><span>${esc(placeText(p))}</span></button></li>`).join('');
+  }
+  async function search() {
+    const q = inp.value.trim(), my = ++seq;
+    if (q.length < 2) { res.innerHTML = ''; return; }
+    let html;
+    try {
+      const r = (await api('/api/search?q=' + encodeURIComponent(q))).items;
+      if (my !== seq) return;
+      items = r; word = q;
+      html = items.length
+        ? items.map((p, i) => `<li><button type="button" data-i="${i}"><b>${esc(p.name)}</b><small>${esc(p.addr)}</small></button></li>`).join('')
+        : mine.innerHTML ? '' : '<li class="muted">검색 결과가 없어요</li>';
+    } catch (e) { html = `<li class="err">${esc(e.message)}</li>`; }
+    if (my === seq) res.innerHTML = html;
+  }
+  res.onclick = e => { const b = e.target.closest('button[data-i]'); if (b) { const p = items[+b.dataset.i]; inp.value = word; set({ name: word, word, id: p.id, x: p.x, y: p.y, live: p.name }); } };
+  mine.addEventListener('mousedown', e => e.preventDefault()); // 누르는 동안 입력칸과 키보드가 닫히지 않게
+  mine.onclick = e => { const b = e.target.closest('[data-p]'), p = b && PLACES.find(x => x.id === b.dataset.p); if (p) { inp.value = p.label; set({ name: p.label, ...p.place }); } };
+  sel.onclick = e => { if (e.target.closest('.keep') && val) openPlace({ place: val }); };
+  inp.addEventListener('focus', async () => { showMine(); if (!bare && !PLACES_LOADED) { await loadPlaces(); if (document.activeElement === inp) showMine(); } });
+  inp.addEventListener('click', showMine);
+  inp.addEventListener('input', () => { seq++; val = null; sel.innerHTML = ''; showMine(); clearTimeout(timer); timer = setTimeout(search, 350); });
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); clearTimeout(timer); search(); }
+    if (e.key === 'Escape' && mine.innerHTML) { e.preventDefault(); hideMine(); }
+  });
+  // 다른 곳을 누르거나 다른 칸으로 옮기면 저장한 장소 목록을 닫음. 누르는 도중에 닫으면 아래 버튼이 움직여 안 눌리므로 누른 다음에 닫음
+  document.addEventListener('click', e => { if (!root.contains(e.target)) hideMine(); });
+  root.addEventListener('keydown', e => { if (e.key === 'Tab') setTimeout(() => { if (!root.contains(document.activeElement)) hideMine(); }); });
   if (withGeo) root.querySelector('.geo').onclick = async () => {
-    sel.textContent = '위치 확인 중…';
+    hideMine(); sel.textContent = '위치 확인 중…';
     try { const p = await geo(); inp.value = '현재 위치'; set(p); }
     catch (e) { sel.innerHTML = '<span class="err">위치를 가져오지 못했어요. 주소나 장소 이름으로 검색해 주세요.</span>'; }
   };
+  if (!bare) PICKERS.push({ refresh: () => { if (val) showSel(); } });
   return { get: () => val, typed: () => !val && !!inp.value.trim(), set: v => { inp.value = v ? v.name : ''; set(v); } };
 }
+
+/* ---------- 자주 쓰는 장소 저장·변경 창 ---------- */
+const plDlg = $('#pl'), plPick = picker($('#pl-pick'), { withGeo: true, placeholder: '예: 아파트, 건물 이름', plain: true });
+const PL = { id: null, place: null, asked: '' }; // id: 변경하는 장소, place: 장소 칸에서 고른 장소(설정에서 열면 창 안에서 고름), asked: 바꿀지 이미 물어본 내용
+const plMsg = (t, err) => { $('#pl-msg').className = err ? 'err' : 'muted'; $('#pl-msg').textContent = t; };
+const plReset = () => { PL.asked = ''; $('#pl-yes').textContent = '저장'; plMsg(''); };
+function openPlace({ place = null, edit = null }) {
+  PL.id = edit ? edit.id : null; PL.place = place; plReset(); $('#pl-yes').disabled = false;
+  $('#pl-title').textContent = edit ? '장소 변경' : '자주 쓰는 장소로 저장';
+  $('#pl-place').innerHTML = place ? `<b>${esc(place.live || place.name)}</b>` : edit ? '<span class="muted">이미 등록한 일정과 경로의 장소는 바뀌지 않아요.</span>' : '';
+  $('#pl-pick-wrap').classList.toggle('hide', !!place);
+  $('#pl-label').value = edit ? edit.label : ''; plPick.set(edit ? { name: edit.place.word || '저장한 위치', ...edit.place } : null);
+  plDlg.showModal(); plDlg.scrollTop = 0;
+}
+for (const ev of ['input', 'click']) $('#pl-pick').addEventListener(ev, () => { if (PL.asked) plReset(); });
+$('#pl-label').addEventListener('input', plReset);
+$('#pl-no').onclick = () => plDlg.close();
+$('#pl-form').onsubmit = async e => {
+  e.preventDefault(); if ($('#pl-yes').disabled) return;
+  const label = cleanName($('#pl-label').value).slice(0, 20), v = PL.place || plPick.get(), id = PL.id;
+  if (!label) return plMsg('이름을 적어 주세요.', true);
+  if (!v) return plMsg('장소를 검색해서 목록에서 골라 주세요.', true);
+  const key = JSON.stringify([label, toSave(v)]);
+  $('#pl-yes').disabled = true; plMsg('저장하는 중…');
+  try {
+    const { exists } = await api('/api/search', { ...(id ? { id } : { sure: PL.asked === key }), label, place: toSave(v) }, id ? 'PATCH' : 'POST');
+    if (exists) { PL.asked = key; $('#pl-yes').textContent = '바꾸기'; plMsg(`'${label}' 이름으로 저장한 장소가 이미 있어요${placeText(exists) ? `(${placeText(exists)})` : ''}. 이 장소로 바꿀까요?`); }
+    else { plDlg.close(); toast(`'${label}' 장소를 저장했어요`); log('place_save', {}); await loadPlaces(true); }
+  } catch (err) { plMsg(err.message, true); }
+  $('#pl-yes').disabled = false;
+};
+$('#pl-new').onclick = () => openPlace({});
+$('#set-places').onclick = async e => {
+  const b = e.target.closest('button'), p = b && PLACES.find(x => x.id === (b.dataset.pe || b.dataset.pd)); if (!p) return;
+  if (b.dataset.pe) return openPlace({ edit: p });
+  if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = '한 번 더 누르면 삭제'; b.removeAttribute('aria-label'); return; }
+  b.disabled = true;
+  try { await api('/api/search?id=' + p.id, null, 'DELETE'); toast(`'${p.label}' 장소를 지웠어요`); await loadPlaces(true); }
+  catch (err) { toast(err.message); b.disabled = false; }
+};
 
 /* ---------- 카카오맵 길찾기 링크 ---------- */
 // 공식 링크 형식: /link/by/car/이름,위도,경도/이름,위도,경도 (y가 위도, x가 경도). 쉼표와 슬래시는 구분 기호라서 이름에서 뺌
 const kmapPt = (p, fallback) => `${encodeURIComponent(String(p.name || '').replace(/[,/\\]+/g, ' ').trim() || fallback)},${p.y},${p.x}`;
 const KMAP_BY = { car: 'car', transit: 'traffic', walk: 'walk', bike: 'bicycle' };
-const kmapBtn = (o, d, mode, label = '카카오맵에서 경로 보기') => `<a class="btn" target="_blank" rel="noopener noreferrer" href="${esc(`https://map.kakao.com/link/by/${KMAP_BY[mode] || 'car'}/${kmapPt(o, '출발지')}/${kmapPt(d, '도착지')}`)}">${label}</a>`;
+const kmapHref = (o, d, mode) => `https://map.kakao.com/link/by/${KMAP_BY[mode] || 'car'}/${kmapPt(o, '출발지')}/${kmapPt(d, '도착지')}`;
+const kmapBtn = (o, d, mode, label = '카카오맵에서 경로 보기') => `<a class="btn" role="link" tabindex="0" target="_blank" rel="noopener noreferrer" ${o.x != null && d.x != null ? `href="${esc(kmapHref(o, d, mode))}"` : `data-km="${esc(JSON.stringify([toSave(o), toSave(d), mode]))}"`}>${label}</a>`;
+// 저장한 장소는 좌표가 없으므로, 화면을 그린 뒤 좌표를 찾아 링크를 채움
+function fillMaps(root) {
+  for (const a of root.querySelectorAll('[data-km]')) {
+    const [o, d, mode] = JSON.parse(a.dataset.km);
+    Promise.all([locate(o), locate(d)]).then(() => { a.href = kmapHref(o, d, mode); }, e => { a.dataset.err = e.message; });
+  }
+}
+document.addEventListener('click', e => { const a = e.target.closest('[data-km]:not([href])'); if (a) toast(a.dataset.err || '장소를 찾는 중이에요. 잠시 뒤 다시 눌러 주세요.'); });
 const KROUTE = '<span class="tiny">카카오 추천 경로 기준</span>';
 const KDIFF = '<p class="tiny">카카오맵은 여는 시점을 기준으로 다시 계산해서 경로와 시간이 조금 다를 수 있어요.</p>';
 
@@ -258,12 +388,14 @@ function route() {
   $('#v-auth').classList.toggle('hide', loggedIn);
   $('#nav').classList.toggle('hide', !loggedIn);
   $('#who').classList.toggle('hide', !loggedIn);
-  $('#set-open').classList.toggle('hide', !loggedIn);
+  $('#set-open').classList.toggle('hide', !loggedIn); $('#rem-open').classList.toggle('hide', !loggedIn); showBell();
   if (!loggedIn && setDlg.open) setDlg.close();
   const v = location.hash.slice(1);
   const view = VIEWS.includes(v) ? v : 'late';
   for (const [d, v] of [[ttDlg, 'plan'], [edDlg, 'plan'], [adDlg, 'plan'], [bdDlg, 'routine'], [ldDlg, 'plan']]) if (d.open && (!loggedIn || view !== v)) d.close();
   if (ctDlg.open) ctDlg.close();
+  if (plDlg.open) plDlg.close();
+  if (rdDlg.open) rdDlg.close();
   for (const x of VIEWS) {
     $('#v-' + x).classList.toggle('hide', !loggedIn || x !== view);
     const t = $('#t-' + x); t.removeAttribute('aria-current'); if (x === view) t.setAttribute('aria-current', 'page');
@@ -271,6 +403,7 @@ function route() {
   showPush();
   if (!loggedIn) return;
   $('#who-email').textContent = sess.user && sess.user.email ? sess.user.email : '';
+  loadPlaces();
   if (view !== 'late') { pushState(); loadAll(); }
 }
 addEventListener('hashchange', route);
@@ -286,14 +419,26 @@ async function doAuth(action) {
     await api('/api/routes', { action: 'claim', device }, 'PUT').catch(() => {});
     log(action, {});
     TONES_LOADED = false; loadTones();
-    route();
+    route(); pushState(); // 알림을 켜 둔 채 로그아웃했던 기기면 다시 받게 함
     loadAlerts();
   } catch (e) { msg.className = 'err'; msg.textContent = e.message; }
 }
 $('#auth-form').addEventListener('submit', e => { e.preventDefault(); doAuth('login'); });
 $('#au-signup').onclick = () => { if (!$('#auth-form').reportValidity()) return; doAuth('signup'); };
-function logout() { sess = null; TONES = []; CONTACTS = []; TONES_LOADED = false; Object.assign(A, { tone: null, pick: null, who: null }); Object.assign(AL, { buffer: 10, threshold: 10, reminders: [], loaded: false }); A.last = null; $('#a-out').classList.add('hide'); store.set('sess', null); route(); }
-$('#logout').onclick = logout;
+function logout() { sess = null; SPOTS.clear(); PLACES = []; PLACES_LOADED = false; showPlaces(); pushOn = null; TONES = []; CONTACTS = []; TONES_LOADED = false; Object.assign(A, { tone: null, pick: null, who: null }); Object.assign(AL, { buffer: 10, threshold: 10, reminders: [], loaded: false }); A.last = null; $('#a-out').classList.add('hide'); store.set('sess', null); route(); }
+// 로그아웃 버튼을 누르면 이 기기의 알림도 멈춤(로그인이 만료돼 저절로 로그아웃된 때는 그대로). 다시 로그인하면 pushState가 다시 등록함
+$('#logout').onclick = async e => {
+  const b = e.currentTarget; b.disabled = true; b.textContent = '로그아웃 중…';
+  try {
+    const s = await mySub();
+    if (s) { // 서버에서 지우지 못하면(연결 끊김 등) 브라우저의 구독을 없애서라도 멈춤
+      const done = await Promise.race([stopPush().then(() => true, () => false), new Promise(ok => setTimeout(ok, 5000))]);
+      if (!done) await s.unsubscribe();
+    }
+  } catch (err) {}
+  b.disabled = false; b.textContent = '로그아웃';
+  if (sess) logout();
+};
 
 /* ---------- 말투 ---------- */
 const BUILTIN = [
@@ -310,7 +455,9 @@ const reloadTones = () => { TONES_LOADED = false; return loadTones(); };
 const cleanName = s => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim().slice(0, 30); // 서버 tones.js와 같은 규칙
 const contactOf = name => CONTACTS.find(c => c.name === name);
 const nim = name => /님$/.test(name) ? name : name + '님'; // '팀장님'이 '팀장님님'이 되지 않게
-const fill = (tpl, v) => tpl.split('{이름}님').join(nim(v.name)).split('{이름}').join(v.name).split('{장소}').join(v.place).split('{분}').join(String(v.late)).split('{도착}').join(v.eta).split('{이동}').join(String(v.dur)).split('{약속}').join(v.appt);
+// 이름을 안 적었으면 부르는 말('{이름}님, ')을 뺌
+const noName = tpl => tpl.replace(/^[ \t]*\{이름\}(?:님)?[,!~.]*[ \t]*/gm, '').replace(/[ \t]*\{이름\}(?:님)?,?/g, '');
+const fill = (tpl, v) => (v.name ? tpl : noName(tpl)).split('{이름}님').join(nim(v.name)).split('{이름}').join(v.name).split('{장소}').join(v.place).split('{분}').join(String(v.late)).split('{도착}').join(v.eta).split('{이동}').join(String(v.dur)).split('{약속}').join(v.appt);
 function toneList(contact, car = byCar()) {
   const mine = TONES.filter(t => contact && t.contact_name === contact);
   const global = TONES.filter(t => !t.contact_name);
@@ -372,6 +519,7 @@ async function checkA() {
   const out = $('#a-out'); out.classList.remove('hide');
   const d = aDest.get();
   if (!d) { out.innerHTML = '<p class="err">약속 장소를 검색해서 목록에서 골라 주세요.</p>'; return; }
+  if (aOrigin.typed()) { out.innerHTML = '<p class="err">출발지를 목록에서 골라 주세요. 현재 위치에서 출발하면 출발지 칸을 비워 주세요.</p>'; return; }
   let o = aOrigin.get(); const { mode } = A;
   out.innerHTML = '<p class="muted">경로 확인 중…</p>';
   if (!o || o.geo) {
@@ -379,6 +527,7 @@ async function checkA() {
     catch (e) { if (!o) { out.innerHTML = '<p class="err">현재 위치를 쓸 수 없어요. 출발지를 검색해서 골라 주세요.</p>'; return; } }
   }
   try {
+    await Promise.all([locate(o), locate(d)]);
     const r = await api(`/api/eta?ox=${o.x}&oy=${o.y}&dx=${d.x}&dy=${d.y}&mode=${mode}`);
     const now = new Date(), dur = Math.round(r.sec / 60), eta = new Date(now.getTime() + r.sec * 1000), appt = apptDate();
     const late = Math.ceil((eta - appt) / 60e3);
@@ -391,21 +540,24 @@ async function checkA() {
     renderA();
   } catch (e) { out.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
-function vars() { const L = A.last; return { name: cleanName($('#a-name').value) || '상대', place: L.dest.name, late: L.late, eta: ko(L.eta), dur: L.dur, appt: ko(L.appt) }; }
+function vars() { const L = A.last; return { name: cleanName($('#a-name').value), place: L.dest.name, late: L.late, eta: ko(L.eta), dur: L.dur, appt: ko(L.appt) }; }
 const latestA = () => new Date(A.last.appt - A.last.dur * 60e3); // 늦어도 출발해야 하는 시각
 const minA = () => Math.max(1, A.last.dur);
 const sameAppt = () => AL.reminders.find(x => x.appt === +A.last.appt && x.appt > Date.now()); // 같은 시각의 예약은 하나만 둠
-const near = (a, b) => Math.abs(a.x - b.x) < 5e-5 && Math.abs(a.y - b.y) < 5e-5;
-const findReminder = () => { const x = sameAppt(); return x && x.mode === A.last.mode && near(x.dest, A.last.dest) ? x : undefined; };
+const findReminder = () => { const x = sameAppt(); return x && x.mode === A.last.mode && samePlace(x.dest, A.last.dest) ? x : undefined; };
 async function reserve() {
-  const L = A.last, p = v => ({ name: v.name, x: v.x, y: v.y });
-  const { reminder } = await api('/api/alerts', { origin: p(L.origin), dest: p(L.dest), mode: L.mode, appt: +L.appt, min: minA() });
-  AL.reminders = AL.reminders.filter(x => x.appt !== reminder.appt).concat(reminder);
+  const L = A.last;
+  const { reminder } = await api('/api/alerts', { origin: toSave(L.origin), dest: toSave(L.dest), mode: L.mode, appt: +L.appt, min: minA() });
+  AL.reminders = AL.reminders.filter(x => x.appt !== reminder.appt).concat(reminder); showBell();
 }
+async function unreserve(id) {
+  await api('/api/alerts?id=' + id, null, 'DELETE');
+  AL.reminders = AL.reminders.filter(x => x.id !== id); showBell(); log('remind_off', {});
+}
+// 알림 시각은 '일정'과 같음(서버 cron.js): 도보·자전거는 추천 출발 5분 전, 자동차·대중교통은 15분 전 무렵
+const alertTime = (mode, p) => (isFixed(mode) ? p.alertAt : new Date(p.from - 15 * 60e3));
 function reminderHTML() {
-  const L = A.last, fixed = isFixed(L.mode);
-  // 알림 시각은 '일정'과 같음(서버 cron.js): 도보·자전거는 추천 출발 5분 전, 자동차·대중교통은 15분 전 무렵
-  const alertOf = p => (fixed ? p.alertAt : new Date(p.from - 15 * 60e3));
+  const L = A.last, fixed = isFixed(L.mode), alertOf = p => alertTime(L.mode, p);
   const say = (t, sub) => `<p style="margin:12px 0 0"><b class="good">${t}</b></p>${sub ? `<p class="muted" style="margin:4px 0 0">${sub}</p>` : ''}`;
   const off = '<div class="row"><button type="button" class="ghost" data-remind="off">알림 취소</button></div>';
   const AGAIN = '그 뒤 이동 시간이 5분 이상 늘면 다시 알려 드려요.';
@@ -427,15 +579,51 @@ $('#a-out').addEventListener('click', async e => {
   const b = e.target.closest('[data-remind]'); if (!b) return;
   b.disabled = true;
   try {
-    if (b.dataset.remind === 'on') { await enablePush(); await reserve(); log('remind_on', {}); toast('출발 알림을 예약했어요'); }
+    if (b.dataset.remind === 'on') { await enablePush(); await reserve(); log('remind_on', {}); toast('출발 알림을 예약했어요. 오른쪽 위 종 모양 버튼에서 볼 수 있어요', 4000); pushState(); }
     else {
       const rem = findReminder();
-      if (rem) { await api('/api/alerts?id=' + rem.id, null, 'DELETE'); AL.reminders = AL.reminders.filter(x => x.id !== rem.id); }
-      log('remind_off', {}); toast('출발 알림을 취소했어요');
+      if (rem) await unreserve(rem.id);
+      toast('출발 알림을 취소했어요');
     }
     renderA();
   } catch (err) { b.disabled = false; toast(err.message); }
 });
+/* 예약한 알림 창(오른쪽 위 종 버튼) */
+const rdDlg = $('#rd');
+const booked = () => AL.reminders.filter(x => x.appt > Date.now()).sort((a, b) => a.appt - b.appt);
+function showBell() {
+  const n = booked().length;
+  $('#rem-n').textContent = n; $('#rem-n').classList.toggle('hide', !n);
+  $('#rem-open').setAttribute('aria-label', n ? `예약한 알림 ${n}개` : '예약한 알림');
+}
+function bookedText(r) {
+  if (r.told) return '<span class="good">출발 알림을 보냈어요</span>';
+  const latest = r.appt - r.min * 60e3, t = alertTime(r.mode, departPlan(latest));
+  return latest <= Date.now() ? '출발할 시각이 지났어요' : t <= Date.now() ? '곧 출발 알림을 보내 드려요' : `${ko(t)}${isFixed(r.mode) ? '에' : '쯤'} 출발 알림`;
+}
+function renderBooked() {
+  const day = r => { const d = new Date(r.appt + 9 * 3600e3).toISOString().slice(0, 10), t = kstToday(); return d === t ? '오늘' : d === addDays(t, 1) ? '내일' : shortDay(d); };
+  $('#rd-list').innerHTML = (pushOn === false ? '<p class="err" style="margin:0 0 8px">이 기기의 알림이 꺼져 있어요. 설정(톱니바퀴)에서 켜야 이 기기로 알림이 와요.</p>' : '')
+    + (booked().map(r => `<div class="rm"><div><b>${esc(r.dest.name)}</b> · ${day(r)} ${ko(new Date(r.appt))} 약속<p class="muted">${MODES.find(m => m[0] === r.mode)[1]} · ${bookedText(r)}</p></div><button type="button" class="small" data-off="${r.id}" aria-label="${esc(r.dest.name)} 알림 취소">취소</button></div>`).join('')
+    || (AL.loaded ? '<p class="muted" style="margin:0">예약한 알림이 없어요.</p>' : '<p class="muted" style="margin:0">불러오는 중…</p>'));
+}
+// 서버가 그사이 알림을 보냈을 수 있어서 열 때마다, 열어 둔 동안은 1분마다 다시 받음. 취소를 누르는 중이면 그대로 둠
+async function loadBooked() {
+  const got = await loadAlerts(true);
+  if (!rdDlg.open || rdDlg.querySelector('[data-sure]')) return;
+  if (got || AL.loaded) renderBooked(); else $('#rd-list').innerHTML = '';
+  $('#rd-msg').textContent = got ? '' : '최신 내용을 불러오지 못했어요. 닫았다가 다시 열어 주세요.';
+}
+$('#rem-open').onclick = () => { rdDlg.showModal(); rdDlg.scrollTop = 0; $('#rd-msg').textContent = ''; renderBooked(); loadBooked(); pushState().then(() => { if (rdDlg.open && !rdDlg.querySelector('[data-sure]')) renderBooked(); }); };
+$('#rd-close').onclick = () => rdDlg.close();
+rdDlg.addEventListener('click', e => { if (e.target === rdDlg) rdDlg.close(); });
+$('#rd-list').onclick = async e => {
+  const b = e.target.closest('[data-off]'); if (!b) return;
+  if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = '한 번 더 누르면 취소'; b.removeAttribute('aria-label'); return; }
+  b.disabled = true;
+  try { await unreserve(b.dataset.off); toast('출발 알림을 취소했어요'); if (A.last && A.last.late <= 0) renderA(); renderBooked(); }
+  catch (err) { toast(err.message); b.disabled = false; }
+};
 function renderA() {
   const L = A.last; if (!L) return;
   const contact = cleanName($('#a-name').value);
@@ -552,15 +740,45 @@ async function enablePush() {
     s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(vapid) });
   }
   await api('/api/subscribe', { device, sub: s.toJSON() });
+  store.set('pushOff', null);
   if (isNew) log('push_on', {});
+}
+// 이 브라우저의 알림 구독. 없으면 null
+async function mySub() {
+  const reg = 'serviceWorker' in navigator && await navigator.serviceWorker.getRegistration();
+  return (reg && reg.pushManager && await reg.pushManager.getSubscription()) || null;
+}
+// 서버에서 이 기기만 지움. 등록하는 요청이 남아 있으면 끝난 뒤에 지워야 다시 켜지지 않음
+let joining = Promise.resolve();
+async function stopPush() { await joining; await api('/api/subscribe?device=' + device, null, 'DELETE'); }
+async function disablePush() {
+  await stopPush();
+  store.set('pushOff', true); // 구독을 없애지 못했더라도 앱을 다시 열 때 저절로 켜지지 않게
+  try { const s = await mySub(); if (s) await s.unsubscribe(); } catch (e) {}
+  log('push_off', {});
 }
 // 탭 맨 위의 알림 카드는 알림을 켜기 전에만 '일정'과 '자주 가는 길'에 보임. 켠 뒤의 상태와 테스트 버튼은 설정 창에 있음
 let pushOn = null; // null: 아직 확인 전, true: 켜져 있음, false: 꺼져 있거나 쓸 수 없음
+let pushWhy = ''; // 꺼져 있는 이유: off(켤 수 있음) · blocked(휴대폰 설정에서 차단) · ios(홈 화면에 추가해야 함) · none(쓸 수 없음)
+const PUSH_OFF = {
+  off: '이 기기의 알림이 꺼져 있어요. 일정과 예약은 지워지지 않아요.',
+  blocked: "휴대폰(또는 브라우저) 설정에서 알림이 차단돼 있어요. 설정에서 이 앱의 알림을 '허용'으로 바꾼 뒤 다시 열어 주세요.",
+  ios: "아이폰은 홈 화면에 추가한 앱에서만 알림을 켤 수 있어요. 방법은 '일정' 탭 맨 위에 있어요.",
+  none: '이 브라우저에서는 알림을 쓸 수 없어요. 크롬이나 사파리 최신 버전에서 열어 주세요.'
+};
 function showPush() {
   $('#push').classList.toggle('hide', !sess || pushOn !== false || !['plan', 'routine'].includes(location.hash.slice(1)));
   $('#push-test').classList.toggle('hide', !pushOn);
-  $('#set-push').textContent = pushOn === null ? '알림 상태 확인 중…' : pushOn ? '알림이 켜져 있어요.' : "알림이 꺼져 있어요. '일정'이나 '자주 가는 길' 탭 맨 위의 안내를 봐 주세요.";
+  $('#set-push').textContent = pushOn === null ? '알림 상태 확인 중…' : pushOn ? '이 기기의 알림이 켜져 있어요.' : PUSH_OFF[pushWhy];
+  const t = $('#push-toggle'); t.classList.toggle('hide', pushOn === null || (!pushOn && pushWhy !== 'off'));
+  t.classList.toggle('pri', !pushOn); t.textContent = pushOn ? '이 기기 알림 끄기' : '알림 켜기';
 }
+$('#push-toggle').onclick = async e => {
+  const b = e.currentTarget, on = !pushOn; b.disabled = true; testMsg(on ? '알림을 켜는 중…' : '알림을 끄는 중…');
+  try { await (on ? enablePush() : disablePush()); testMsg(on ? '알림을 켰어요.' : '이 기기의 알림을 껐어요. 다른 기기의 알림은 그대로예요.'); }
+  catch (err) { testMsg(err.message, true); }
+  await pushState(); b.disabled = false;
+};
 const testMsg = (t, err) => { $('#push-test-msg').className = err ? 'err' : 'muted'; $('#push-test-msg').textContent = t; };
 $('#push-test').onclick = async e => {
   const b = e.currentTarget; b.disabled = true; testMsg('보내는 중…');
@@ -572,7 +790,9 @@ async function pushState() { pushOn = await drawPush(); showPush(); }
 async function drawPush() {
   const box = $('#push');
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  pushWhy = 'off';
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    pushWhy = isIOS && !standalone ? 'ios' : 'none';
     box.innerHTML = isIOS && !standalone
       ? '<h2>알림을 받으려면</h2><p>아이폰은 홈 화면에 추가한 앱에서만 알림을 받을 수 있어요.</p><ol class="muted"><li>사파리 아래쪽 공유 버튼을 누르세요</li><li>\'홈 화면에 추가\'를 고르세요</li><li>홈 화면의 \'출발 알림\' 아이콘으로 다시 열어 주세요</li></ol>'
       : '<h2>알림을 쓸 수 없어요</h2><p class="muted">크롬이나 사파리 최신 버전에서 열어 주세요.</p>';
@@ -581,16 +801,17 @@ async function drawPush() {
   try {
     const reg = await navigator.serviceWorker.register('/sw.js');
     const sub = await reg.pushManager.getSubscription();
-    if (sub && Notification.permission === 'granted') {
-      api('/api/subscribe', { device, sub: sub.toJSON() }).catch(() => {});
+    if (sub && Notification.permission === 'granted' && !store.get('pushOff')) {
+      joining = api('/api/subscribe', { device, sub: sub.toJSON() }).catch(() => {});
       return true;
     }
     if (Notification.permission === 'denied') {
+      pushWhy = 'blocked';
       box.innerHTML = '<h2>알림이 차단되어 있어요</h2><p class="muted">휴대폰 설정에서 이 앱(또는 브라우저)의 알림을 허용해 주세요.</p>';
     } else {
       box.innerHTML = '<h2>알림 켜기</h2><p class="muted">일정의 출발 시각이 다가오거나, 자주 가는 길이 평소보다 막히면 알림으로 알려 드려요.</p><button class="pri full" id="push-on">알림 켜기</button>';
       $('#push-on').onclick = async () => {
-        try { await enablePush(); toast('알림을 켰어요. 테스트 알림은 오른쪽 위 설정에서 보낼 수 있어요', 4000); } catch (e) { toast(e.message); }
+        try { await enablePush(); toast('알림을 켰어요. 테스트 알림과 알림 끄기는 오른쪽 위 설정에 있어요', 4000); } catch (e) { toast(e.message); }
         pushState();
       };
     }
@@ -600,13 +821,16 @@ async function drawPush() {
 
 /* ---------- 데이터 ---------- */
 const S = { routes: [], checks: [], today: kstToday(), loaded: false };
+// 예전 방식으로 저장해서 장소가 지워진 일정·경로(lost)는 사용자가 장소를 다시 골라야 함
+const fixPlaces = r => { for (const x of r.routes) { x.lost = !x.origin || !x.dest; x.origin ||= { name: '장소 없음' }; x.dest ||= { name: '장소 없음' }; } return r; };
+const LOST = '<p class="err" style="margin:4px 0 6px">장소를 저장하는 방식이 바뀌었어요. ⋯ 버튼의 \'수정\'에서 장소를 다시 골라야 알림이 와요.</p>';
 let loadSeq = 0, loading = 0; // 늦게 온 예전 응답이 새 화면을 덮지 않게
 async function loadAll() {
   const seq = ++loadSeq; loading++;
   try {
     const [r] = await Promise.all([api('/api/routes'), loadAlerts()]);
     if (seq !== loadSeq) return;
-    Object.assign(S, r, { loaded: true });
+    Object.assign(S, fixPlaces(r), { loaded: true });
     const f = S.routes.find(x => x.id === P.focus && x.kind === 'once'); // 알림을 눌러 열었으면 그 일정이 있는 날을 보여 줌
     P.focus = null; if (f) setDay(f.date);
     if (!TH.busy) setMsg(TH, AL.loaded ? TH_NOTE : '알림 기준을 불러오지 못했어요. 화면을 새로고침해 주세요.', !AL.loaded);
@@ -626,12 +850,12 @@ async function refresh() {
   try {
     const r = await api('/api/routes');
     if (seq !== loadSeq || !sess || typing() || openedMenu()) return;
-    Object.assign(S, r);
+    Object.assign(S, fixPlaces(r));
     renderPlan();
     if (!document.querySelector('#b-list [id^="us-"]')) renderRoutine(); // 평소 소요시간을 넣는 칸이 있으면 적던 내용이 사라지지 않게 그대로 둠
   } catch (e) {} // 잠깐 연결이 안 되면 보던 화면을 유지
 }
-const tick = () => { rollDay(); renderTable(); refresh(); };
+const tick = () => { rollDay(); renderTable(); refresh(); showBell(); if (rdDlg.open && !document.hidden) loadBooked(); };
 setInterval(tick, 60e3);
 document.addEventListener('visibilitychange', tick);
 
@@ -643,17 +867,26 @@ function bars(r) {
 }
 
 /* ---------- C: 일정 ---------- */
-function cascade(list, idx, delay) {
+// 끝나는 시각(그날 0시부터 센 분). 안 적었으면 1시간 뒤, 약속 시각보다 이르면 다음 날(1440분 이상). 서버 _lib.js와 같은 규칙
+const endMin = r => r.end_time ? toMin(r.end_time) + (toMin(r.end_time) <= toMin(r.arrive_time) ? 1440 : 0) : toMin(r.arrive_time) + 60;
+const endText = (arrive, end) => (toMin(end) <= toMin(arrive) ? '다음 날 ' : '') + end;
+// 끝나는 시각 칸 아래의 안내. k: 'p'(일정 추가) 또는 'e'(일정 수정)
+function endHint(k) {
+  const a = $(`#${k}-arrive`).value, b = $(`#${k}-end`).value, t = $(`#${k}-end-t`), len = a && b ? toMin(b) - toMin(a) : 1;
+  t.classList.toggle('hide', len > 0); t.className = t.className.replace(/muted|err/, len ? 'muted' : 'err');
+  t.textContent = len > 0 ? '' : !len ? '끝나는 시각이 약속 시각과 같아요.' : `다음 날 ${koHM(b)}에 끝나요.${len + 1440 > 720 ? ' 오전·오후가 맞는지 확인해 주세요.' : ''}`;
+}
+for (const k of ['p', 'e']) for (const x of ['arrive', 'end']) $(`#${k}-${x}`).addEventListener('input', () => endHint(k));
+function cascade(list, idx, delay, minOf) {
   const out = []; let shift = delay;
   for (let i = idx + 1; i < list.length && shift > 0; i++) {
     const prev = list[i - 1], cur = list[i];
     if (!cur.from_prev || cur.baseline_min == null) break; // 끝난 일정은 소요시간을 지웠음
     const assumed = !prev.end_time;
-    const prevEnd = (prev.end_time ? toMin(prev.end_time) : toMin(prev.arrive_time) + 60) + shift;
-    const late = prevEnd + cur.baseline_min - toMin(cur.arrive_time);
+    const late = endMin(prev) + shift + minOf(cur) - toMin(cur.arrive_time);
     if (late <= 0) break;
     const to = Math.ceil((toMin(cur.arrive_time) + late) / 5) * 5;
-    out.push({ id: cur.id, title: cur.name, from: cur.arrive_time, to: fromMin(to), late, assumed, contact: cur.contact_name || '' });
+    out.push({ id: cur.id, title: cur.name, from: cur.arrive_time, to: fromMin(to), over: to >= 1440, late, assumed, contact: cur.contact_name || '' });
     shift = to - toMin(cur.arrive_time);
   }
   return out;
@@ -719,11 +952,18 @@ function currentMin(r) {
   const c = lastCheck(r);
   return c ? c.predicted_min : r.alerted_min || r.baseline_min;
 }
+// 늦어도 출발해야 하는 시각이 지났을 때의 문구. 아직 안 지났으면 빈 글자
+function lateText(latest, appt) {
+  const now = Date.now(), late = Math.round((now - latest) / 60e3);
+  if (now < latest) return '';
+  return now >= appt ? '약속 시각이 지났어요.' : `아직 출발하지 않았다면 지금 바로 출발하세요.${late > 0 ? ` 지금 출발하면 약 ${late}분 늦을 수 있어요.` : ''}`;
+}
 // 일정 카드의 출발 시각 한 줄
-function departLine(latest) {
-  const p = departPlan(latest), now = Date.now(), last = hm(latest);
-  const rec = now < p.from ? `${hi(`${hm(p.from)}~${hm(p.to)}`)} 출발 추천` : now < p.to ? `${hi(`지금~${hm(p.to)}`)} 출발 추천` : now < latest ? `${hi('지금 바로')} 출발 추천` : '';
-  return rec ? `<p class="dep">${rec} <span class="muted">(늦어도 ${last})</span></p>` : `<p class="dep">늦어도 ${hi(last)}까지는 출발하세요</p>`;
+function departLine(latest, appt) {
+  const p = departPlan(latest), now = Date.now(), last = hm(latest), over = lateText(latest, appt);
+  if (over) return `<p class="${now >= appt ? 'muted' : 'err'}" style="margin:4px 0">${over}</p>`;
+  const rec = now < p.from ? `${hi(`${hm(p.from)}~${hm(p.to)}`)} 출발 추천` : now < p.to ? `${hi(`지금~${hm(p.to)}`)} 출발 추천` : `${hi('지금 바로')} 출발 추천`;
+  return `<p class="dep">${rec} <span class="muted">(늦어도 ${last})</span></p>`;
 }
 // 끝나는 시각. 안 적었으면 null
 function endAt(r) {
@@ -763,9 +1003,9 @@ function renderTable() {
     return `<div class="tt-b ${cls}${done === 1 ? ' past' : ''}" style="top:${y}px;height:${h}px;left:${x.lane * w}%;width:calc(${w}% - 3px);${bg}">${done ? `<i style="height:${done * 100}%"></i>` : ''}<span>${html}</span></div>`;
   };
   const body = items.map(x => {
-    const s = hm(new Date(x.start)), time = x.open ? `${s}~ (끝나는 시각 없음, 1시간으로 표시)` : `${s}~${hm(new Date(x.end))}`, mh = x.y - x.y0;
+    const s = hm(new Date(x.start)), time = x.open ? `${s}~ (끝나는 시각 없음, 1시간으로 표시)` : `${s}~${endText(s, hm(new Date(x.end)))}`, mh = x.y - x.y0;
     return (x.min == null ? '' : block(x, 'mv' + (mh < 30 ? ' one' : ''), x.y0, mh, x.go, x.start, `<b style="font-size:inherit">${hm(new Date(x.go))} 출발</b> · ${by(x.r.mode)} 약 ${x.min}분`, `--c:${x.color}`))
-      + block(x, x.h < 40 ? 'one' : '', x.y, x.h, x.start, x.end, `<b>${esc(x.r.name)}</b>${x.h < 40 ? ' ' : '<br>'}${time}${x.h < 40 ? '' : `<br>${esc(x.r.dest_name)}`}`, `background:${x.color}`);
+      + block(x, x.h < 40 ? 'one' : '', x.y, x.h, x.start, x.end, `<b>${esc(x.r.name)}</b>${x.h < 40 ? ' ' : '<br>'}${time}${x.h < 40 ? '' : `<br>${esc(x.r.dest.name)}`}`, `background:${x.color}`);
   }).join('');
   let grid = ''; for (let i = 0; i <= hours; i++) grid += `<div class="tt-h" style="top:${px(i * H)}px"><span>${hm(new Date(t0 + i * H))}</span></div>`;
   const showNow = now >= t0 && now <= t0 + hours * H;
@@ -790,12 +1030,12 @@ function moveText(r, cur, leave) {
     return `${by(r.mode)} 약 ${cur}분${alertAt > Date.now() ? ` · ${hm(alertAt)}에 출발 알림` : ''}<br>${KROUTE}`;
   }
   const c = lastCheck(r), told = r.depart_alert_key ? ' · 출발 알림을 보냈어요' : '';
-  if (r.mode === 'transit') return `${c ? `대중교통으로 약 ${cur}분 (${hm(new Date(c.checked_at))} 확인)${told}` : `대중교통으로 ${cur}분 정도 걸려요. 출발해야 할 무렵 다시 정확히 알려드릴게요`}<br><span class="tiny">카카오 최소 시간 경로 기준</span>`;
+  if (r.mode === 'transit') return `${c ? `대중교통으로 약 ${cur}분 (${hm(new Date(c.checked_at))} 확인)${told}` : `대중교통으로 ${cur}분 정도 걸려요${Date.now() < leave ? '. 출발해야 할 무렵 다시 정확히 알려드릴게요' : ''}`}<br><span class="tiny">카카오 최소 시간 경로 기준</span>`;
   if (!c && !told && Date.now() < leave) return `차로 ${ROUGH(cur)}<br>${KROUTE}`;
   const diff = cur - r.baseline_min, soon = new Date(departPlan(leave).from - 15 * 60e3); // 출발 알림은 추천 출발 15분 전(서버 cron.js의 CAR_SOON)
   return `차로 약 ${cur}분${c ? ` (${hm(new Date(c.checked_at))} 확인)` : ''}${diff ? ` · 처음 예상보다 ${Math.abs(diff)}분 ${diff > 0 ? '늘었어요' : '줄었어요'}` : ''}${told || (soon > Date.now() ? ` · ${hm(soon)}쯤 출발 알림` : '')}<br>${KROUTE}`;
 }
-const cardHead = (r, items) => `<div class="head"><div><b>${esc(r.name)}</b> <span class="muted">${esc(r.arrive_time)}${r.end_time ? '~' + esc(r.end_time) : ''}</span></div>${menuHTML(r.id, r.name, items)}</div>`;
+const cardHead = (r, items) => `<div class="head"><div><b>${esc(r.name)}</b> <span class="muted">${esc(r.arrive_time)}${r.end_time ? '~' + esc(endText(r.arrive_time, r.end_time)) : ''}</span></div>${menuHTML(r.id, r.name, items)}</div>`;
 function renderPlan() {
   renderDays(); renderTable();
   $('#p-table').classList.toggle('hide', !dayList(P.date).length);
@@ -803,24 +1043,27 @@ function renderPlan() {
   if (!list.length) { $('#p-list').innerHTML = head + '<p class="muted">이날은 아직 일정이 없어요. \'+ 일정 추가\'를 눌러 추가해 주세요.</p>'; return; }
   $('#p-list').innerHTML = head + list.map((r, i) => {
     if (r.baseline_min == null) return `<div class="route" id="s-${r.id}">${cardHead(r, DEL(r.id))}
-      <p class="muted" style="margin:0 0 6px">${esc(r.dest_name)}${r.contact_name ? ' · ' + esc(r.contact_name) : ''} · 끝난 일정이에요</p>${r.date === S.today && list[i + 1] && list[i + 1].from_prev && !endedOf(list[i + 1]) ? `<div class="row"><button data-delay="${r.id}">늦게 끝났어요</button></div>` : ''}</div>`;
+      <p class="muted" style="margin:0 0 6px">${esc(r.dest.name)}${r.contact_name ? ' · ' + esc(r.contact_name) : ''} · 끝난 일정이에요</p>${r.date === S.today && list[i + 1] && list[i + 1].from_prev && !endedOf(list[i + 1]) ? `<div class="row"><button data-delay="${r.id}">늦게 끝났어요</button></div>` : ''}</div>`;
     const prev = list[i - 1], cur = currentMin(r);
     let warn = '';
     if (r.from_prev && prev) {
-      const gap = (prev.end_time ? toMin(prev.end_time) : toMin(prev.arrive_time) + 60) + cur - toMin(r.arrive_time);
+      const gap = endMin(prev) + cur - toMin(r.arrive_time);
       if (gap > 0) warn = `<p class="err" style="margin:4px 0">앞 일정이 끝나고 바로 가도 약 ${gap}분 늦어요${prev.end_time ? '' : ' (앞 일정 1시간 가정)'}. 시간을 조정해 보세요.</p>`;
     }
     const arrive = at(r.date, r.arrive_time), leave = new Date(arrive - cur * 60e3);
-    const ev = calEvent({ id: r.id, name: r.name, appt: arrive, end: endAt(r), leave, arrive, from: r.origin_name, place: r.dest_name, dur: cur, mode: r.mode });
+    const ev = calEvent({ id: r.id, name: r.name, appt: arrive, end: endAt(r), leave, arrive, from: r.origin.name, place: r.dest.name, dur: cur, mode: r.mode });
     evs.push(ev);
     return `<div class="route" id="s-${r.id}">${cardHead(r, `<button type="button" data-edit="${r.id}">수정</button>${gcalBtn('s' + r.id, ev)}${DEL(r.id)}`)}
-      <p class="muted" style="margin:0 0 6px">${esc(r.origin_name)}${r.from_prev ? ' (앞 일정 장소)' : ''} → ${esc(r.dest_name)}${r.contact_name ? ' · ' + esc(r.contact_name) : ''}</p>
-      ${departLine(leave)}
-      <p class="muted" style="margin:2px 0 6px">${moveText(r, cur, leave)}</p>
+      <p class="muted" style="margin:0 0 6px">${esc(r.origin.name)}${r.from_prev ? ' (앞 일정 장소)' : ''} → ${esc(r.dest.name)}${r.contact_name ? ' · ' + esc(r.contact_name) : ''}</p>
+      ${r.lost ? LOST : `${departLine(leave, arrive)}
+      <p class="muted" style="margin:2px 0 6px">${moveText(r, cur, leave)}</p>`}
       ${nightHTML(r.mode, [departPlan(leave).from, arrive])}${warn}${r.mode === 'transit' ? '' : bars(r)}
-      <div class="row">${r.date === S.today ? `<button data-delay="${r.id}">늦을 것 같아요</button>` : ''}${kmapBtn({ name: r.origin_name, x: r.origin_x, y: r.origin_y }, { name: r.dest_name, x: r.dest_x, y: r.dest_y }, r.mode, '경로 보기')}</div></div>`;
+      <div class="row">${r.date === S.today ? `<button data-delay="${r.id}">늦을 것 같아요</button>` : ''}${r.lost ? '' : kmapBtn(r.origin, r.dest, r.mode, '경로 보기')}</div></div>`;
   }).join('') + (!evs.length ? '' : `<div class="quiet">${icsBtn('all', evs, `이날 일정을 모두 캘린더에 추가 (${evs.length}개)`)}<p class="muted">캘린더 파일(.ics)이 저장돼요. 파일을 열면 일정이 한꺼번에 추가돼요.</p></div>${KDIFF}`);
+  fillMaps($('#p-list'));
 }
+// 방금 저장한 일정의 출발 시각이 이미 지났으면 알려 줄 문구
+const lateNow = r => { const appt = at(r.date, r.arrive_time); return r.baseline_min == null ? '' : lateText(new Date(appt - r.baseline_min * 60e3), appt); };
 /* 일정 수정 창 */
 // 추가·수정·삭제 때문에 함께 바뀐 뒤 일정을 알려 주는 문구
 const changedText = list => (list || []).map(c => c.relinked ? `'${c.name}'도 ${c.origin}에서 출발하는 것으로 다시 계산했어요.` : `'${c.name}'의 출발지는 그대로 뒀어요(${c.origin}).`).join(' ');
@@ -834,26 +1077,27 @@ $('#e-cancel').onclick = () => edDlg.close();
 function openEdit(r) {
   E.id = r.id;
   $('#e-title').value = r.name; $('#e-date').min = P.today; $('#e-date').value = r.date; $('#e-arrive').value = r.arrive_time; $('#e-end').value = r.end_time || ''; $('#e-contact').value = r.contact_name || '';
-  eDest.set({ name: r.dest_name, x: r.dest_x, y: r.dest_y }); eOrigin.set({ name: r.origin_name, x: r.origin_x, y: r.origin_y });
-  $('#e-fromprev').checked = !!r.from_prev; eShowOrigin(); eMsg(''); $('#e-save').disabled = false;
+  eDest.set(r.lost ? null : r.dest); eOrigin.set(r.lost ? null : r.origin);
+  $('#e-fromprev').checked = !!r.from_prev; eShowOrigin(); endHint('e'); eMsg(''); $('#e-save').disabled = false;
   E.mode = r.mode || 'car'; modeChips('e', E);
   edDlg.showModal(); edDlg.scrollTop = 0;
 }
 $('#e-form').onsubmit = async e => {
   e.preventDefault(); if ($('#e-save').disabled) return;
   const id = E.id, d = eDest.get(), o = eOrigin.get(), fromPrev = $('#e-fromprev').checked, date = $('#e-date').value;
-  if (!d) return eMsg('도착지를 검색해서 목록에서 골라 주세요.', true);
+  if (!d) return eMsg('일정 장소를 검색해서 목록에서 골라 주세요.', true);
   if (!fromPrev && !o) return eMsg('출발지를 검색해서 목록에서 골라 주세요.', true);
   if (!date || !$('#e-arrive').value) return eMsg('날짜와 약속 시각을 넣어 주세요.', true);
   $('#e-save').disabled = true; eMsg('이동 시간을 다시 계산하는 중…');
   try {
-    const { changed } = await api('/api/routes', {
+    const { route: r, changed } = await api('/api/routes', {
       id, name: $('#e-title').value.trim() || '약속', date, arrive: $('#e-arrive').value, end: $('#e-end').value || null, contact: $('#e-contact').value.trim(),
-      from_prev: fromPrev, origin: fromPrev ? null : { name: o.name, x: o.x, y: o.y }, dest: { name: d.name, x: d.x, y: d.y }, mode: E.mode
+      from_prev: fromPrev, origin: fromPrev ? null : toSave(o), dest: toSave(d), mode: E.mode
     }, 'PATCH');
     log('schedule_edit', {});
     if (edDlg.open && E.id === id) edDlg.close();
-    toast(`수정했어요. ${changedText(changed)}`, changed.length ? 5000 : 2400);
+    const over = lateNow(r);
+    toast(`수정했어요. ${over} ${changedText(changed)}`, over || changed.length ? 5000 : 2400);
     await loadAll();
     if (date !== P.date) pickDay(date); // 다른 날로 옮겼으면 그날을 보여 줌
   } catch (err) { if (E.id === id) eMsg(err.message, true); }
@@ -868,7 +1112,7 @@ function optionHTML(o, label) {
 const optionsHTML = opts => opts.map((x, i) => optionHTML(x, opts.length < 2 ? '추천 경로' : !i ? '빠른 길' : opts.length > 2 ? `편한 길 ${i}` : '편한 길')).join('');
 /* '늦을 것 같아요' 창: 얼마나 늦는지 고르고, 상대에게 알리고, 뒤 일정을 미루는 것까지 한 곳에서 */
 const ldDlg = $('#ld');
-// r·list: 창을 열 때의 일정과 그날 목록, kind: arrive(늦게 도착)·end(늦게 끝남), pick: auto·10·20·30·custom, res: 현재 위치로 계산한 결과, moved: 이 창에서 바꾼 뒤 일정의 새 시각, end: 지금 저장된 이 일정의 끝나는 시각
+// r·list·mins: 창을 열 때의 일정과 그날 목록, 일정마다 최신 이동 시간, kind: arrive(늦게 도착)·end(늦게 끝남), pick: auto·10·20·30·custom, res: 현재 위치로 계산한 결과, moved: 이 창에서 바꾼 뒤 일정의 새 시각, end: 지금 저장된 이 일정의 끝나는 시각
 const D = { r: null, list: [], seq: 0 };
 const endedOf = r => r.baseline_min == null; // 끝난 일정
 const dMin = () => { // 늦는 시간(분). 아직 모르면 null
@@ -896,9 +1140,10 @@ function setKind(kind, fromOrigin) {
 }
 // fromOrigin: 현재 위치를 묻지 않고 일정의 출발지에서 계산(알림을 눌러 열었을 때)
 function openDelay(r, fromOrigin) {
-  Object.assign(D, { r, list: dayList(r.date), res: null, err: '', moved: {}, end: r.end_time || null, logged: null, tone: null, tpick: null, who: null, draft: '', asked: null });
+  const list = dayList(r.date);
+  Object.assign(D, { r, list, mins: new Map(list.map(x => [x.id, currentMin(x)])), res: null, err: '', moved: {}, end: r.end_time || null, logged: null, tone: null, tpick: null, who: null, draft: '', asked: null });
   $('#d-title').textContent = r.name;
-  $('#d-sub').textContent = `${r.arrive_time}${r.end_time ? '~' + r.end_time : ''} · ${r.dest_name}${r.contact_name ? ' · ' + r.contact_name : ''}`;
+  $('#d-sub').textContent = `${r.arrive_time}${r.end_time ? '~' + endText(r.arrive_time, r.end_time) : ''} · ${r.dest.name}${r.contact_name ? ' · ' + r.contact_name : ''}`;
   $('#d-name').value = r.contact_name || ''; $('#d-min').value = '';
   ldDlg.showModal(); ldDlg.scrollTop = 0;
   // 약속 시각이 지났으면 이미 만나는 중일 때가 많아서 '늦게 끝나요'부터 보여 줌
@@ -906,11 +1151,12 @@ function openDelay(r, fromOrigin) {
   loadTones().then(() => { if (ldDlg.open && !D.edited) renderDMsg(); });
 }
 async function checkD(fromOrigin) {
-  const r = D.r, seq = ++D.seq, origin = { name: r.origin_name, x: r.origin_x, y: r.origin_y };
+  const r = D.r, seq = ++D.seq, origin = r.origin;
   D.res = null; D.err = ''; D.wait = fromOrigin ? '지금 경로를 확인 중…' : '현재 위치에서 확인 중…'; renderD();
   let o = origin; if (!fromOrigin) try { o = await geo(); } catch (err) {}
   try {
-    const t = await api(`/api/eta?ox=${o.x}&oy=${o.y}&dx=${r.dest_x}&dy=${r.dest_y}&mode=${r.mode || 'car'}`);
+    const d = r.dest; await Promise.all([locate(o), locate(d)]);
+    const t = await api(`/api/eta?ox=${o.x}&oy=${o.y}&dx=${d.x}&dy=${d.y}&mode=${r.mode || 'car'}`);
     if (seq !== D.seq) return;
     const now = Date.now(), eta = new Date(now + t.sec * 1000);
     D.res = { o, now, eta, dur: Math.round(t.sec / 60), late: Math.ceil((eta - at(r.date, r.arrive_time)) / 60e3), options: t.options || [] };
@@ -921,11 +1167,11 @@ function renderD() { renderDOut(); renderDMsg(); renderDNext(); }
 // '늦게 끝나요': 이 일정의 끝나는 시각도 바꿔서 시간표와 뒤 일정 경고가 실제와 맞게 함. 창을 열 때의 시각(없으면 1시간으로 계산)에 늦는 시간을 더함
 function endHTML() {
   const late = dMin(), r = D.r; if (D.kind !== 'end' || !(late > 0)) return '';
-  const to = (r.end_time ? toMin(r.end_time) : toMin(r.arrive_time) + 60) + late, t = fromMin(to);
-  if (to >= 1440) return '<div class="box"><b>이 일정</b><p class="muted" style="margin:6px 0 0">밤 12시를 넘겨서 끝나는 시각은 바꿀 수 없어요.</p></div>';
-  if (D.end === t) return `<div class="box"><b>이 일정</b><p class="good" style="margin:6px 0 0"><b>끝나는 시각을 ${t}로 바꿨어요</b></p></div>`;
-  return `<div class="box"><b>이 일정</b><p class="muted" style="margin:4px 0 0">${D.end ? `지금은 ${esc(D.end)}에 끝나는 것으로 돼 있어요.` : '끝나는 시각이 없어서 1시간으로 계산했어요.'} 바꾸면 시간표에도 보여요.</p>
-    <button type="button" class="full" style="margin-top:10px" data-end="${t}">끝나는 시각을 ${t}로 ${D.end ? '바꾸기' : '정하기'}</button></div>`;
+  const to = endMin(r) + late, t = fromMin(to), show = endText(r.arrive_time, t);
+  if (to - toMin(r.arrive_time) >= 1440) return '<div class="box"><b>이 일정</b><p class="muted" style="margin:6px 0 0">하루를 넘는 일정은 끝나는 시각을 바꿀 수 없어요.</p></div>';
+  if (D.end === t) return `<div class="box"><b>이 일정</b><p class="good" style="margin:6px 0 0"><b>끝나는 시각을 ${show}로 바꿨어요</b></p></div>`;
+  return `<div class="box"><b>이 일정</b><p class="muted" style="margin:4px 0 0">${D.end ? `지금은 ${esc(endText(r.arrive_time, D.end))}에 끝나는 것으로 돼 있어요.` : '끝나는 시각이 없어서 1시간으로 계산했어요.'} 바꾸면 시간표에도 보여요.</p>
+    <button type="button" class="full" style="margin-top:10px" data-end="${t}">끝나는 시각을 ${show}로 ${D.end ? '바꾸기' : '정하기'}</button></div>`;
 }
 function renderDOut() {
   const r = D.r, out = $('#d-out');
@@ -935,14 +1181,14 @@ function renderDOut() {
   out.innerHTML = `<div class="big ${x.late > 0 ? 'late' : 'good'}" style="font-size:30px;margin-top:14px">${x.late > 0 ? `약 ${x.late}분 늦어요` : x.late === 0 ? '딱 맞게 도착해요' : `${-x.late}분 여유 있어요`}</div>
     <p class="muted" style="margin:0">${esc(x.o.name)}에서 지금 출발하면 ${ko(x.eta)} 도착 · ${by(r.mode)} ${x.dur}분<br>${r.mode === 'transit' ? '<span class="tiny">카카오 최소 시간 경로 기준</span>' : KROUTE}</p>
     ${nightHTML(r.mode, [x.now, x.eta])}${optionsHTML(x.options)}
-    <div class="row">${kmapBtn(x.o, { name: r.dest_name, x: r.dest_x, y: r.dest_y }, r.mode)}</div>
+    <div class="row">${kmapBtn(x.o, r.dest, r.mode)}</div>
     ${x.late > 0 ? '' : '<p class="muted" style="margin:10px 0 0">다른 이유로 늦을 것 같으면 위에서 늦는 시간을 골라 주세요.</p>'}`;
 }
 /* 이번 약속 상대에게 알리기. 말투 규칙은 '지금 약속'과 같음 */
 const dName = () => cleanName($('#d-name').value);
 function dVars() {
   const r = D.r, late = dMin(), appt = at(r.date, r.arrive_time), auto = D.pick === 'auto';
-  return { name: dName() || '상대', place: r.dest_name, late, eta: ko(auto ? D.res.eta : new Date(+appt + late * 60e3)), dur: auto ? D.res.dur : currentMin(r), appt: ko(appt) };
+  return { name: dName(), place: r.dest.name, late, eta: ko(auto ? D.res.eta : new Date(+appt + late * 60e3)), dur: auto ? D.res.dur : currentMin(r), appt: ko(appt) };
 }
 function renderDMsg() {
   const show = D.kind === 'arrive' && dMin() > 0; $('#d-msg').classList.toggle('hide', !show); if (!show) return;
@@ -962,10 +1208,10 @@ function renderDNext() {
   if (!(late > 0)) { box.innerHTML = ''; return; }
   const head = '<b>뒤 일정</b>';
   if (!after.length) { box.innerHTML = D.kind === 'end' ? `<div class="box">${head}<p class="muted" style="margin:6px 0 0">이날은 뒤에 일정이 없어요.</p></div>` : ''; return; }
-  const cs = cascade(D.list, i, late), cut = after[cs.length]; // cut: 여기서부터는 미루지 않음
+  const cs = cascade(D.list, i, late, x => D.mins.get(x.id)), cut = after[cs.length]; // cut: 여기서부터는 미루지 않음
   if (cs.length && D.logged !== late) { D.logged = late; log('cascade', { delay: late, count: cs.length }); }
   let h = cs.map(c => {
-    if (toMin(c.to) < toMin(c.from)) return `<div class="nx"><p><b>${esc(c.title)}</b></p><p class="err">밤 12시를 넘겨야 해서 시각을 추천할 수 없어요. 상대와 다시 정해 주세요.</p></div>`;
+    if (c.over) return `<div class="nx"><p><b>${esc(c.title)}</b></p><p class="err">밤 12시를 넘겨야 해서 시각을 추천할 수 없어요. 상대와 다시 정해 주세요.</p></div>`;
     const cur = D.moved[c.id] || c.from, done = !!D.moved[c.id] && toMin(cur) >= toMin(c.to); // 이미 충분히 미뤘으면 다시 앞당기라고 하지 않음
     if (done) return `<div class="nx"><p><b>${esc(c.title)}</b> <span class="good"><b>${esc(cur)}로 바꿨어요</b></span></p></div>`;
     const text = `${c.contact ? nim(c.contact) + ', ' : ''}앞 일정이 늦어져서 ${c.title} 약속을 ${koHM(cur)}에서 ${koHM(c.to)}로 미뤄도 괜찮을까요? 죄송해요.`;
@@ -1017,7 +1263,7 @@ ldDlg.addEventListener('click', async e => {
     const r = D.r, t = en.dataset.end; en.disabled = true;
     try {
       await api('/api/routes', { id: r.id, end_time: t }, 'PATCH');
-      log('schedule_end', {}); toast(`${r.name} 끝나는 시각을 ${t}로 바꿨어요`);
+      log('schedule_end', {}); toast(`${r.name} 끝나는 시각을 ${endText(r.arrive_time, t)}로 바꿨어요`);
       if (D.r === r) { D.end = t; renderDOut(); }
       loadAll();
     } catch (err) { en.disabled = false; toast(err.message); }
@@ -1053,23 +1299,24 @@ $('#p-form').onsubmit = async e => {
   e.preventDefault(); if ($('#p-add').disabled) return;
   const msg = $('#p-msg'), d = pDest.get(), fromPrev = $('#p-fromprev').checked, o = pOrigin.get();
   const fail = t => { msg.className = 'err'; msg.textContent = t; };
-  if (!d) return fail('도착지를 검색해서 목록에서 골라 주세요.');
+  if (!d) return fail('일정 장소를 검색해서 목록에서 골라 주세요.');
   if (!fromPrev && !o) return fail('출발지를 골라 주세요. 앞 일정에서 이어진다면 체크박스를 켜 주세요.');
   if (!$('#p-arrive').value) return fail('약속 시각을 넣어 주세요.');
   msg.className = 'muted'; msg.textContent = '이동 시간을 계산하는 중…'; $('#p-add').disabled = true;
   try {
     const { route: r, changed } = await api('/api/routes', {
       kind: 'once', name: $('#p-title').value.trim() || '약속', date: P.date, arrive: $('#p-arrive').value, end: $('#p-end').value || null,
-      contact: $('#p-contact').value.trim(), from_prev: fromPrev, origin: o ? { name: o.name, x: o.x, y: o.y } : null, dest: { name: d.name, x: d.x, y: d.y },
+      contact: $('#p-contact').value.trim(), from_prev: fromPrev, origin: o ? toSave(o) : null, dest: toSave(d),
       mode: P.mode
     });
     log('schedule_add', { from_prev: r.from_prev, mode: r.mode });
-    const how = r.mode === 'transit' ? `대중교통으로 ${r.baseline_min}분 정도 걸려요. 출발해야 할 무렵 다시 정확히 알려드릴게요.` : r.mode === 'car' ? `차로 ${ROUGH(r.baseline_min)}` : `늦어도 ${r.depart_time}까지는 출발하세요(${by(r.mode)} 약 ${r.baseline_min}분).`;
+    const over = lateNow(r), how = over ? `${over} (${by(r.mode)} 약 ${r.baseline_min}분)` : r.mode === 'transit' ? `대중교통으로 ${r.baseline_min}분 정도 걸려요. 출발해야 할 무렵 다시 정확히 알려드릴게요.` : r.mode === 'car' ? `차로 ${ROUGH(r.baseline_min)}` : `늦어도 ${r.depart_time}까지는 출발하세요(${by(r.mode)} 약 ${r.baseline_min}분).`;
     adDlg.close(); toast(`${shortDay(r.date)} 일정에 추가했어요. ${how} ${changedText(changed)}`, 5000);
     // 다음 일정 입력 준비: 끝나는 시각 이후로, 앞 일정 장소에서 출발
     $('#p-title').value = ''; $('#p-contact').value = ''; pDest.set(null); P.mode = 'car'; modeChips('p', P);
-    if (r.end_time) { $('#p-arrive').value = fromMin(toMin(r.end_time) + 60); }
-    $('#p-end').value = ''; if (r.date === P.date) { $('#p-fromprev').checked = true; showOrigin(); }
+    const next = endMin(r) + 60; // 밤 12시를 넘기면 그날 이어질 일정이 없음
+    if (r.end_time && next < 1440) $('#p-arrive').value = fromMin(next);
+    $('#p-end').value = ''; endHint('p'); if (r.date === P.date) { $('#p-fromprev').checked = endMin(r) < 1440; showOrigin(); }
     await loadAll();
     const card = document.getElementById('s-' + r.id); if (card) card.scrollIntoView({ block: 'center' });
   } catch (e) { fail(e.message); }
@@ -1092,7 +1339,7 @@ for (const ev of ['input', 'click']) { $('#b-via1').addEventListener(ev, showVia
 const bdDlg = $('#bd');
 function fillRoutine(r) {
   $('#b-name').value = r ? r.name : ''; $('#b-time').value = r ? r.depart_time : '08:00'; $('#b-usual').value = r ? r.baseline_min ?? '' : '';
-  bOrigin.set(r ? { name: r.origin_name, x: r.origin_x, y: r.origin_y } : null); bDest.set(r ? { name: r.dest_name, x: r.dest_x, y: r.dest_y } : null);
+  bOrigin.set(r && !r.lost ? r.origin : null); bDest.set(r && !r.lost ? r.dest : null);
   bVias.forEach((v, i) => v.set((r && r.vias && r.vias[i]) || null)); showVia2();
   B.days = new Set(r ? (r.days || []).map(String) : WEEK); showBDays();
 }
@@ -1121,12 +1368,12 @@ function renderRoutine() {
   const list = $('#b-list');
   if (!routes.length) { list.innerHTML = '<p class="muted">아직 등록한 경로가 없어요. \'+ 경로 등록\'을 눌러 등록해 주세요.</p>'; return; }
   list.innerHTML = routes.map(r => `<div class="route" id="s-${r.id}"><div class="head"><div><b>${esc(r.name)}</b> <span class="muted">${dayText(r.days)} · ${esc(r.depart_time)} 출발</span></div>${menuHTML(r.id, r.name, `<button type="button" data-redit="${r.id}">수정</button>${DEL(r.id)}`)}</div>
-      <p class="muted" style="margin:0 0 6px">${[r.origin_name, ...(r.vias || []).map(v => v.name), r.dest_name].map(esc).join(' → ')}</p>
+      <p class="muted" style="margin:0 0 6px">${[r.origin.name, ...(r.vias || []).map(v => v.name), r.dest.name].map(esc).join(' → ')}</p>
       ${r.baseline_min == null ? '<p class="err" style="margin:0 0 6px">평소 몇 분 걸리는지 직접 넣는 방식으로 바뀌었어요. 아래에 넣어야 막힘 알림이 다시 와요.</p>' : `<p style="margin:0 0 6px;font-size:15px">평소 ${r.baseline_min}분 · 출발 1시간 전부터 10분마다 확인 · 평소보다 ${AL.threshold}분 이상 막히면 알림</p>
       <p class="muted" style="margin:6px 0 0">${checkedText(r)}</p>`}
       ${r.baseline_min == null
         ? `<div class="mins" id="us-${r.id}" style="margin-top:8px"><input type="number" inputmode="numeric" min="1" max="600" step="1" placeholder="예: 35" aria-label="평소 소요시간(분)"><span>분</span><button class="pri" data-usave="${r.id}">저장</button></div>`
-        : `<div class="row"><button data-late="${r.id}">늦으면 메시지 보내기</button></div>`}</div>`).join('');
+        : r.lost ? LOST : `<div class="row"><button data-late="${r.id}">늦으면 메시지 보내기</button></div>`}</div>`).join('');
 }
 $('#b-list').onclick = async e => {
   const late = e.target.closest('[data-late]'), del = e.target.closest('[data-del]');
@@ -1140,7 +1387,8 @@ $('#b-list').onclick = async e => {
   }
   if (late) {
     const r = S.routes.find(x => x.id === late.dataset.late);
-    openLate({ dest: { name: r.dest_name, x: r.dest_x, y: r.dest_y }, time: fromMin(toMin(r.depart_time) + r.baseline_min) });
+    aOrigin.set(null); // '지금 약속'에 남아 있던 출발지 대신 현재 위치에서 계산
+    openLate({ dest: r.dest, time: fromMin(toMin(r.depart_time) + r.baseline_min) });
   }
   if (del) {
     if (del.dataset.sure !== '1') { del.dataset.sure = '1'; del.textContent = '한 번 더 누르면 삭제'; return; }
@@ -1160,8 +1408,8 @@ $('#b-form').onsubmit = async e => {
   if (!$('#b-time').value) return no('평소 출발 시각을 넣어 주세요.');
   const body = {
     kind: 'repeat', name: $('#b-name').value.trim() || '자주 가는 길',
-    origin: { name: o.name, x: o.x, y: o.y }, dest: { name: d.name, x: d.x, y: d.y },
-    vias: bVias.map(v => v.get()).filter(Boolean).map(v => ({ name: v.name, x: v.x, y: v.y })),
+    origin: toSave(o), dest: toSave(d),
+    vias: bVias.map(v => v.get()).filter(Boolean).map(toSave),
     depart: $('#b-time').value, days: [...B.days].map(Number), usual
   };
   const key = JSON.stringify(body);

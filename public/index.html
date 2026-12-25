@@ -39,6 +39,9 @@ label{display:block;font-weight:600;font-size:15px;margin:16px 0 6px}
 .tiny{color:var(--mute);font-size:12px}p.tiny{margin:8px 0 0}
 .pick{display:flex;gap:8px}.pick input{flex:1}.pick button{flex:none}
 .sel{font-size:14px;margin-top:6px;color:var(--mute)}.sel b{color:var(--ink)}
+.keep{min-height:36px;padding:0 10px;font-size:13px;margin-left:4px}
+.mine{max-height:275px;overflow-y:auto}.mine button span{color:var(--mute);font-size:14px;margin-left:6px}
+.pl{display:flex;align-items:center;gap:6px;border-top:1px solid var(--line);padding:8px 0}.pl>div{flex:1;min-width:0;overflow-wrap:anywhere}.pl button{flex:none}
 .res{list-style:none;margin:6px 0 0;padding:0;border-radius:12px;overflow:hidden}
 .res li button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;background:var(--soft);padding:10px 14px;min-height:52px}
 .res small{display:block;color:var(--mute);font-size:13px}
@@ -84,6 +87,8 @@ label{display:block;font-weight:600;font-size:15px;margin:16px 0 6px}
 .inline{display:flex;gap:8px;margin-top:8px}.inline input{flex:1}
 .mins{display:flex;align-items:center;gap:8px}.mins input{flex:1}.mins span,.mins button{flex:none}
 .gear{position:absolute;top:-6px;right:16px;width:44px;padding:0;background:transparent;border-color:transparent;color:#f1f1f2}
+.bell{right:60px}.bell i{position:absolute;top:2px;right:0;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:var(--acc);color:#fff;font:700 12px/18px Geist,system-ui,sans-serif;text-align:center}
+.rm{display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);padding:12px 0}.rm:first-child{border-top:0}.rm>div{flex:1;min-width:0;overflow-wrap:anywhere}.rm p{margin:2px 0 0}.rm button{flex:none}
 dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0;background:var(--card);color:var(--ink)}dialog::backdrop{background:rgba(0,0,0,.5)}
 .set{padding:18px}.set h2{font-size:20px}.set h3{font-size:16px;margin-top:16px}.set .chips button,#b-th button{flex:1;padding-left:4px;padding-right:4px;white-space:nowrap}.set button:disabled,#b-th button:disabled{opacity:.5}
 .tt-scroll{max-height:calc(100dvh - 250px);overflow-y:auto;margin-top:10px}.tt-grid{position:relative;margin:10px 0}
@@ -99,6 +104,7 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
 </head>
 <body>
 <header><div class="wrap" style="position:relative">
+  <button type="button" class="gear bell hide" id="rem-open" aria-label="예약한 알림" aria-haspopup="dialog"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><i class="hide" id="rem-n" aria-hidden="true"></i></button>
   <button type="button" class="gear hide" id="set-open" aria-label="설정" aria-haspopup="dialog"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.8 1.17V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-2.9-1.08l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0-1.17-2.8H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.08-2.9l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 2.8-1.17V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 2.8 1.17l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0 1.17 2.8H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
   <h1>출발 알림</h1>
   <p>약속에 늦지 않게, 늦더라도 신뢰는 지키게.</p>
@@ -175,11 +181,25 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
   <div class="chips" id="set-buf"></div>
   <p class="muted" style="margin:10px 0 0">'지금 약속'과 '일정'의 모든 일정에 똑같이 적용돼요. '자주 가는 길'에는 적용되지 않아요.</p>
   <p id="set-msg" class="muted" aria-live="polite" style="margin:10px 0 0;min-height:22px"></p>
+  <h3>자주 쓰는 장소</h3>
+  <p class="muted" style="margin:4px 0 10px">집이나 회사를 저장해 두면 장소를 넣을 때 바로 고를 수 있어요.</p>
+  <div id="set-places"></div>
+  <button type="button" class="full hide" id="pl-new" style="margin-top:8px">+ 장소 추가</button>
   <h3>알림</h3>
   <p class="muted" id="set-push" style="margin:4px 0 10px">알림 상태 확인 중…</p>
-  <button type="button" class="full hide" id="push-test">테스트 알림 보내기</button>
+  <button type="button" class="full hide" id="push-toggle" style="margin-top:0"></button>
+  <button type="button" class="full hide" id="push-test" style="margin-top:8px">테스트 알림 보내기</button>
   <p id="push-test-msg" class="muted" aria-live="polite" style="margin:8px 0 0"></p>
   <button type="button" class="full" id="set-close" style="margin-top:8px">닫기</button>
+</div></dialog>
+<!-- 예약한 알림 -->
+<dialog id="rd" aria-labelledby="rd-title"><div class="set">
+  <h2 id="rd-title" tabindex="-1" autofocus style="outline:none">예약한 알림</h2>
+  <p class="muted" style="margin:4px 0 8px">'지금 약속'에서 예약한 출발 알림이에요.</p>
+  <div id="rd-list"></div>
+  <p id="rd-msg" class="err" aria-live="polite" style="margin:8px 0 0"></p>
+  <p class="muted" style="margin:8px 0 0">'일정'의 알림은 '일정' 탭에서 볼 수 있어요.</p>
+  <button type="button" class="full" id="rd-close" style="margin-top:14px">닫기</button>
 </div></dialog>
 <!-- 일정 추가 -->
 <dialog id="ad" aria-labelledby="ad-title"><form class="set" id="p-form" novalidate>
@@ -188,11 +208,11 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
   <p class="muted" style="margin:4px 0 0">출발 시각이 다가오면 알려 드려요. 자동차와 대중교통은 출발 무렵 시간을 다시 확인해요.</p>
   <label for="p-title">일정 이름</label><input type="text" id="p-title" placeholder="예: 팀 회의, 저녁 약속" maxlength="30">
   <label for="p-arrive">약속 시각</label><input type="time" id="p-arrive">
-  <label for="p-end">끝나는 시각 <span class="muted">(선택 · 다음 일정 계산에 써요)</span></label><input type="time" id="p-end">
+  <label for="p-end">끝나는 시각 <span class="muted">(선택 · 다음 일정 계산에 써요)</span></label><input type="time" id="p-end"><p id="p-end-t" class="muted hide" aria-live="polite" style="margin:6px 0 0"></p>
   <label for="p-contact">만날 사람 <span class="muted">(선택)</span></label><input type="text" id="p-contact" placeholder="예: 민지" maxlength="30" autocomplete="off">
-  <label>도착지</label><div id="p-dest"></div>
+  <label>일정 장소</label><div id="p-dest"></div>
   <label class="check"><input type="checkbox" id="p-fromprev"> 앞 일정 장소에서 출발해요</label>
-  <div id="p-origin-wrap"><label>출발지</label><div id="p-origin"></div></div>
+  <div id="p-origin-wrap"><label>출발지 <span class="muted">(어디서 출발하나요?)</span></label><div id="p-origin"></div></div>
   <label>이동 방식</label><div class="chips" id="p-mode" role="group" aria-label="이동 방식"></div>
   <p class="muted" id="p-mode-t" style="margin:8px 0 0"></p>
   <p id="p-msg" class="muted" aria-live="polite" style="margin:12px 0 0"></p>
@@ -221,11 +241,11 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
   <label for="e-title">일정 이름</label><input type="text" id="e-title" maxlength="30">
   <label for="e-date">날짜</label><input type="date" id="e-date">
   <label for="e-arrive">약속 시각</label><input type="time" id="e-arrive">
-  <label for="e-end">끝나는 시각 <span class="muted">(선택)</span></label><input type="time" id="e-end">
+  <label for="e-end">끝나는 시각 <span class="muted">(선택)</span></label><input type="time" id="e-end"><p id="e-end-t" class="muted hide" aria-live="polite" style="margin:6px 0 0"></p>
   <label for="e-contact">만날 사람 <span class="muted">(선택)</span></label><input type="text" id="e-contact" maxlength="30" autocomplete="off">
-  <label>도착지</label><div id="e-dest"></div>
+  <label>일정 장소</label><div id="e-dest"></div>
   <label class="check"><input type="checkbox" id="e-fromprev"> 앞 일정 장소에서 출발해요</label>
-  <div id="e-origin-wrap"><label>출발지</label><div id="e-origin"></div></div>
+  <div id="e-origin-wrap"><label>출발지 <span class="muted">(어디서 출발하나요?)</span></label><div id="e-origin"></div></div>
   <label>이동 방식</label><div class="chips" id="e-mode" role="group" aria-label="이동 방식"></div>
   <p class="muted" id="e-mode-t" style="margin:8px 0 0"></p>
   <p id="e-msg" class="muted" aria-live="polite" style="margin:12px 0 0"></p>
@@ -256,6 +276,15 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
   <p id="ct-msg" class="err" aria-live="polite" style="margin:8px 0 0"></p>
   <div class="row"><button type="button" class="ghost" id="ct-no">취소</button><button type="button" class="pri" id="ct-yes">저장</button></div>
 </div></dialog>
+<!-- 자주 쓰는 장소 저장·변경 -->
+<dialog id="pl" aria-labelledby="pl-title"><form class="set" id="pl-form" novalidate>
+  <h2 id="pl-title"></h2>
+  <p id="pl-place" style="margin:8px 0 0;overflow-wrap:anywhere"></p>
+  <label for="pl-label">이름</label><input type="text" id="pl-label" placeholder="예: 집, 회사" maxlength="20" autocomplete="off" autofocus>
+  <div id="pl-pick-wrap"><label>장소</label><div id="pl-pick"></div></div>
+  <p id="pl-msg" class="muted" aria-live="polite" style="margin:12px 0 0"></p>
+  <div class="row"><button type="button" class="ghost" id="pl-no">취소</button><button type="submit" class="pri" id="pl-yes">저장</button></div>
+</form></dialog>
 <!-- 시간표 -->
 <dialog id="tt" aria-labelledby="tt-title"><div class="set">
   <h2 id="tt-title">시간표</h2>

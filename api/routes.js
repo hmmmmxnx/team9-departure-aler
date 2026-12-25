@@ -1,5 +1,6 @@
 // 경로와 일정 (로그인 필요)
 // GET    /api/routes                     내 고정 경로 + 오늘 이후 1회성 일정 + 오늘 확인 기록
+//        장소(origin·dest·vias)를 저장하는 모양은 _lib.js의 '장소' 참고. 카카오에서 받은 이름·좌표는 저장하지 않음
 // POST   { kind:'repeat', usual, vias, sure, ... }  고정 경로 등록. usual: 사용자가 적은 평소 소요시간(분), vias: 꼭 지나는 곳(최대 2곳)
 //        카카오 예상과 많이 다르면 저장하지 않고 { confirm }을 돌려줌. 그래도 등록하려면 sure:true
 // POST   { kind:'once', mode, ... }      1회성(가변) 일정 등록. mode: car(기본)·transit·walk·bike
@@ -11,9 +12,10 @@
 // PATCH  { id, kind:'repeat', ... }      고정 경로 수정(등록할 때와 같은 항목을 모두 보냄. { confirm }도 등록할 때와 같음)
 // PUT    { action:'claim', device }      로그인 전에 이 기기로 만든 경로를 내 계정으로 옮기기
 // DELETE /api/routes?id=                 삭제
-import { handle, db, eta, etaBy, isFixed, MODES, fail, isDevice, num, q, requireUser, kstParts, kstAt, kstDate, kstHM, toMin, fromMin, partsOf, DEFAULT_THRESHOLD } from './_lib.js';
+import { handle, db, eta, etaBy, isFixed, MODES, fail, isDevice, placeIn, samePlace, locate, q, requireUser, kstParts, kstAt, kstDate, kstHM, toMin, fromMin, partsOf, DEFAULT_THRESHOLD } from './_lib.js';
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const SAME_END = '끝나는 시각이 약속 시각과 같아요. 다시 확인해 주세요'; // 약속 시각보다 이르면 다음 날에 끝나는 일정
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 function nextDepart(days, hhmm) {
@@ -26,7 +28,6 @@ function nextDepart(days, hhmm) {
   }
   return null;
 }
-const pt = v => ({ name: String((v && v.name) || '').slice(0, 60), x: num(v && v.x), y: num(v && v.y) });
 const MAX_VIAS = 2;
 const usualMin = v => { if (!Number.isInteger(v) || v < 1 || v > 600) throw fail(400, '평소 소요시간을 1~600분 사이 숫자로 넣어 주세요'); return v; };
 
@@ -36,8 +37,10 @@ const arriveMs = r => kstAt(partsOf(r.date), r.arrive_time);
 const modeOf = v => { if (v === undefined) return 'car'; if (!MODES.includes(v)) throw fail(400, '이동 방식을 다시 골라 주세요'); return v; };
 // 약속 시각에 도착하려면 몇 분 걸리는지. 자동차: 대략 계산 → 그 출발 시각으로 다시 계산
 // 도보·자전거는 이 값으로 확정, 대중교통은 지금 조회한 최소 시간(출발할 무렵 cron이 다시 확인)
-async function travelMin(o, d, arriveAt, mode) {
-  const p = { ox: o.x, oy: o.y, dx: d.x, dy: d.y };
+// 일정 화면에서는 도착지를 '일정 장소'라고 부르므로 오류 문구도 맞춤
+const travelMin = (...a) => calcTravel(...a).catch(e => { e.message = e.message.replaceAll('도착지', '일정 장소'); throw e; });
+async function calcTravel(o, d, arriveAt, mode) {
+  const [a, z] = await Promise.all([locate(o), locate(d)]), p = { ox: a.x, oy: a.y, dx: z.x, dy: z.y };
   if (mode && mode !== 'car') return Math.max(1, Math.round((await etaBy(mode, p)).sec / 60));
   const r0 = await eta({ ...p, departAt: arriveAt - 3600e3 });
   const r1 = await eta({ ...p, departAt: arriveAt - r0.sec * 1000 }).catch(() => r0);
@@ -47,16 +50,15 @@ async function travelMin(o, d, arriveAt, mode) {
 const timing = (r, min) => ({ baseline_min: min, depart_time: kstHM(arriveMs(r) - min * 60e3), alerted_min: null, last_alert_date: null, last_checked_at: null, depart_alert_key: null });
 const dayRoutes = (uid, date) => db(`routes?user_id=eq.${uid}&kind=eq.once&active=eq.true&date=eq.${date}&order=arrive_time,created_at`);
 const prevOf = (day, r) => day.filter(x => x.id !== r.id && x.arrive_time < r.arrive_time).sort((a, b) => a.arrive_time.localeCompare(b.arrive_time)).pop();
-const destOf = r => ({ name: r.dest_name, x: r.dest_x, y: r.dest_y });
 // day: 바뀐 뒤의 하루 일정. '앞 일정 장소에서 출발'하는 일정의 출발지를 새 앞 일정에 맞추고, 저장할 내용을 돌려줌(저장은 하지 않음)
 // keep: 앞 일정이 바뀌어도 출발지를 그대로 둠. lenient: 이동 시간을 계산하지 못하면 출발지를 그대로 둠(삭제는 막지 않게)
 function relink(day, { skip, keep, lenient } = {}) {
   return Promise.all(day.map(async r => {
-    if (!r.from_prev || r.baseline_min == null || r.id === skip) return null;
-    const prev = prevOf(day, r), o = prev && destOf(prev), stay = { r, body: { from_prev: false } };
-    if (o && o.x === r.origin_x && o.y === r.origin_y) return o.name === r.origin_name ? null : { r, body: { origin_name: o.name } };
+    if (!r.from_prev || r.baseline_min == null || !r.dest || r.id === skip) return null; // dest가 없으면 장소를 다시 골라야 하는 예전 일정
+    const prev = prevOf(day, r), o = prev && prev.dest, stay = { r, body: { from_prev: false } };
+    if (samePlace(o, r.origin)) return o.name === r.origin.name && o.word === r.origin.word ? null : { r, body: { origin: o } };
     if (!o || keep || arriveMs(r) <= Date.now()) return stay; // 앞 일정이 없거나, 이미 시작한 일정
-    try { return { r, body: { origin_name: o.name, origin_x: o.x, origin_y: o.y, ...timing(r, await travelMin(o, destOf(r), arriveMs(r), r.mode)) } }; }
+    try { return { r, body: { origin: o, ...timing(r, await travelMin(o, r.dest, arriveMs(r), r.mode)) } }; }
     catch (e) {
       if (lenient) return stay;
       throw fail(e.status || 502, `뒤 일정 '${r.name}'의 이동 시간을 다시 계산하지 못해서 바꾸지 않았어요. ${e.message}`);
@@ -68,7 +70,7 @@ async function saveLinks(list) {
     await db(`routes?id=eq.${r.id}`, { method: 'PATCH', body });
     if (body.baseline_min) await db(`checks?route_id=eq.${r.id}`, { method: 'DELETE' }); // 예전 경로의 확인 기록
   }
-  return list.filter(x => x.body.baseline_min || x.body.from_prev === false).map(({ r, body }) => ({ name: r.name, origin: body.origin_name || r.origin_name, relinked: !!body.baseline_min }));
+  return list.filter(x => x.body.baseline_min || x.body.from_prev === false).map(({ r, body }) => ({ name: r.name, origin: (body.origin || r.origin || {}).name || '', relinked: !!body.baseline_min }));
 }
 // 고정 경로의 입력을 확인해서 저장할 내용(row)을 돌려줌. 카카오 예상과 많이 다르면 { confirm }. old: 수정하기 전의 경로(새로 등록하면 없음)
 async function repeatRow(b, uid, old) {
@@ -77,19 +79,20 @@ async function repeatRow(b, uid, old) {
   if (!HHMM.test(b.depart || '')) throw fail(400, '출발 시각이 올바르지 않아요');
   const days = [...new Set((b.days || []).map(Number))].filter(x => x >= 0 && x <= 6);
   if (!days.length) throw fail(400, '요일을 하나 이상 골라 주세요');
-  const o = pt(b.origin), d = pt(b.dest);
+  const o = placeIn(b.origin), d = placeIn(b.dest);
   const usual = usualMin(b.usual);
   if (b.vias !== undefined && !Array.isArray(b.vias)) throw fail(400, "'꼭 지나는 곳'을 다시 골라 주세요");
-  const vias = (b.vias || []).map(pt);
+  const vias = (b.vias || []).map(placeIn);
   if (vias.length > MAX_VIAS) throw fail(400, `'꼭 지나는 곳'은 ${MAX_VIAS}곳까지 넣을 수 있어요`);
   const stops = [o, ...vias, d];
   if (stops.some((s, i) => i && samePlace(s, stops[i - 1]))) throw fail(400, vias.length ? "출발지, '꼭 지나는 곳', 도착지에 같은 장소가 이어져 있어요" : '출발지와 도착지가 같아요');
-  const was = old && [{ x: old.origin_x, y: old.origin_y }, ...(old.vias || []), { x: old.dest_x, y: old.dest_y }];
+  const was = old && [old.origin, ...(old.vias || []), old.dest];
   // moved: 가는 길이나 출발 시각이 바뀜(새로 등록하는 경우 포함)
   const moved = !old || old.depart_time !== b.depart || was.length !== stops.length || was.some((s, i) => !samePlace(s, stops[i]));
   if (moved || old.baseline_min !== usual) { // 이름이나 요일만 바꿨으면 다시 확인하지 않음
     // 길을 찾을 수 있는지 미리 확인. 카카오 예상 시간은 화면에 한 번 보여 줄 뿐 저장하지 않음
-    const est = Math.max(1, Math.round((await eta({ ox: o.x, oy: o.y, dx: d.x, dy: d.y, vias, departAt: nextDepart(days, b.depart) })).sec / 60));
+    const at = await Promise.all(stops.map(locate)), from = at[0], to = at[at.length - 1];
+    const est = Math.max(1, Math.round((await eta({ ox: from.x, oy: from.y, dx: to.x, dy: to.y, vias: at.slice(1, -1), departAt: nextDepart(days, b.depart) })).sec / 60));
     if (b.sure !== true) {
       const [set] = await db(`user_settings?user_id=eq.${uid}&select=threshold_min`);
       if (Math.abs(est - usual) >= (set ? set.threshold_min : DEFAULT_THRESHOLD)) return { confirm: { est, usual } };
@@ -97,11 +100,10 @@ async function repeatRow(b, uid, old) {
   }
   return { moved, row: {
     name: String(b.name || '자주 가는 길').slice(0, 30),
-    origin_name: o.name, origin_x: o.x, origin_y: o.y, dest_name: d.name, dest_x: d.x, dest_y: d.y,
+    origin: o, dest: d,
     depart_time: b.depart, days, baseline_min: usual, usual_by_user: true, vias: vias.length ? vias : null
   } };
 }
-const samePlace = (a, b) => Math.abs(a.x - b.x) < 5e-5 && Math.abs(a.y - b.y) < 5e-5; // 약 5m
 
 export default handle(async (req, res) => {
   const user = await requireUser(req);
@@ -117,14 +119,14 @@ export default handle(async (req, res) => {
 
   if (req.method === 'POST') {
     const b = req.body || {};
-    if (!b.dest) throw fail(400, '도착지를 골라 주세요');
-    const d = pt(b.dest);
+    if (!b.dest) throw fail(400, b.kind === 'once' ? '일정 장소를 골라 주세요' : '도착지를 골라 주세요');
+    const d = placeIn(b.dest);
     let row, links = [];
 
     if (b.kind === 'once') {
       if (!DATE.test(b.date || '')) throw fail(400, '날짜를 골라 주세요');
       if (!HHMM.test(b.arrive || '')) throw fail(400, '약속 시각을 넣어 주세요');
-      if (b.end && (!HHMM.test(b.end) || toMin(b.end) <= toMin(b.arrive))) throw fail(400, '끝나는 시각은 약속 시각보다 늦어야 해요');
+      if (b.end && (!HHMM.test(b.end) || b.end === b.arrive)) throw fail(400, SAME_END);
       const arriveAt = kstAt(partsOf(b.date), b.arrive);
       const mode = modeOf(b.mode);
       if (arriveAt - Date.now() < 5 * 60e3) throw fail(400, '이미 지났거나 너무 가까운 시각이에요');
@@ -134,15 +136,15 @@ export default handle(async (req, res) => {
       if (b.from_prev) {
         const prev = prevOf(day, { arrive_time: b.arrive });
         if (!prev) throw fail(400, '같은 날 이 시각보다 앞선 일정이 없어요. 출발지를 직접 골라 주세요');
-        o = { name: prev.dest_name, x: prev.dest_x, y: prev.dest_y };
+        o = prev.dest;
       } else {
         if (!b.origin) throw fail(400, '출발지를 골라 주세요');
-        o = pt(b.origin);
+        o = placeIn(b.origin);
       }
       const baseline_min = await travelMin(o, d, arriveAt, mode);
       row = {
         user_id: user.id, kind: 'once', mode, name: String(b.name || '약속').slice(0, 30),
-        origin_name: o.name, origin_x: o.x, origin_y: o.y, dest_name: d.name, dest_x: d.x, dest_y: d.y,
+        origin: o, dest: d,
         date: b.date, arrive_time: b.arrive, end_time: b.end || null, from_prev: !!b.from_prev,
         contact_name: String(b.contact || '').trim().slice(0, 30) || null,
         depart_time: kstHM(arriveAt - baseline_min * 60e3), days: null, baseline_min
@@ -183,7 +185,7 @@ export default handle(async (req, res) => {
       const mine = `routes?id=eq.${q(id)}&user_id=eq.${uid}&kind=eq.once&active=eq.true`;
       const [r] = await db(mine);
       if (!r) throw fail(404, '일정을 찾지 못했어요');
-      if (toMin(b.end_time) <= toMin(r.arrive_time)) throw fail(400, '끝나는 시각은 약속 시각보다 늦어야 해요');
+      if (b.end_time === r.arrive_time) throw fail(400, SAME_END);
       const [saved] = await db(mine, { method: 'PATCH', prefer: 'return=representation', body: { end_time: b.end_time } });
       if (!saved) throw fail(404, '일정을 찾지 못했어요');
       return res.json({ ok: true, route: saved });
@@ -198,14 +200,14 @@ export default handle(async (req, res) => {
     if (full) {
       if (!DATE.test(b.date || '')) throw fail(400, '날짜를 골라 주세요');
       if (!HHMM.test(b.arrive || '')) throw fail(400, '약속 시각을 넣어 주세요');
-      if (b.end && (!HHMM.test(b.end) || toMin(b.end) <= toMin(b.arrive))) throw fail(400, '끝나는 시각은 약속 시각보다 늦어야 해요');
+      if (b.end && (!HHMM.test(b.end) || b.end === b.arrive)) throw fail(400, SAME_END);
       if (!b.from_prev && !b.origin) throw fail(400, '출발지를 골라 주세요');
-      const d = pt(b.dest), o = b.from_prev ? null : pt(b.origin);
+      const d = placeIn(b.dest), o = b.from_prev ? null : placeIn(b.origin);
       body = {
         name: String(b.name || '약속').slice(0, 30), date: b.date, arrive_time: b.arrive, end_time: b.end || null, from_prev: !!b.from_prev,
         contact_name: String(b.contact || '').trim().slice(0, 30) || null,
         mode: b.mode === undefined ? r.mode : modeOf(b.mode),
-        dest_name: d.name, dest_x: d.x, dest_y: d.y, ...(o ? { origin_name: o.name, origin_x: o.x, origin_y: o.y } : {})
+        dest: d, ...(o ? { origin: o } : {})
       };
     } else {
       body = { arrive_time, end_time: r.end_time ? fromMin(toMin(r.end_time) + toMin(arrive_time) - toMin(r.arrive_time)) : null };
@@ -215,16 +217,16 @@ export default handle(async (req, res) => {
     const day = [...(await dayRoutes(uid, next.date)).filter(x => x.id !== r.id), next];
     if (next.from_prev) {
       const prev = prevOf(day, next);
-      if (prev) Object.assign(body, { origin_name: prev.dest_name, origin_x: prev.dest_x, origin_y: prev.dest_y });
+      if (prev) Object.assign(body, { origin: prev.dest });
       else if (full) throw fail(400, '같은 날 이 시각보다 앞선 일정이 없어요. 출발지를 직접 골라 주세요');
       else body.from_prev = false;
       Object.assign(next, body);
     }
-    const moved = ['origin_x', 'origin_y', 'dest_x', 'dest_y', 'mode'].some(k => next[k] !== r[k]);
+    const moved = next.mode !== r.mode || !samePlace(next.origin, r.origin) || !samePlace(next.dest, r.dest);
     const [min, links, oldLinks] = await Promise.all([
       !moved && !retimed ? null
         : !moved && isFixed(next.mode) ? r.baseline_min // 도보·자전거는 시각만 바뀌면 다시 확인하지 않음
-        : travelMin({ x: next.origin_x, y: next.origin_y }, destOf(next), arriveMs(next), next.mode).catch(e => { if (full || moved) throw e; return r.baseline_min; }),
+        : travelMin(next.origin, next.dest, arriveMs(next), next.mode).catch(e => { if (full || moved) throw e; return r.baseline_min; }),
       relink(day, { skip: r.id }),
       next.date === r.date ? [] : dayRoutes(uid, r.date).then(a => relink(a.filter(x => x.id !== r.id))) // 다른 날로 옮기면 원래 날의 뒤 일정도 맞춤
     ]);

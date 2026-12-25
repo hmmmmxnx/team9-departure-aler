@@ -9,8 +9,9 @@
 //    - 자주 가는 길: 출발 1시간 전부터 확인하고, 평소보다 막히면(기준은 설정에서 고른 5·10·15·20분) 하루 한 번 알림
 //      평소 소요시간은 사용자가 직접 적은 값이고, 카카오가 계산한 소요시간은 저장하지 않음
 // ③ 소요시간 지우기: 끝난(또는 삭제한) 일정의 소요시간과 약속 시각이 지난 '지금 약속' 예약을 바로 지움. 교통 확인 기록은 날짜가 바뀌면 모두 지움
+// 장소의 좌표는 저장하지 않으므로 확인할 때마다 카카오에서 다시 찾아 씀(_lib.js의 finder)
 // 호출 예: GET /api/cron  (헤더 Authorization: Bearer <CRON_SECRET>)
-import { handle, db, eta, etaBy, isFixed, transitBrief, isNight, NIGHT_NOTE, kmapUrl, MODE_BY, push, fail, q, kstParts, kstAt, kstDate, kstHM, cascade, partsOf, departPlan, plannedMin, DEFAULT_BUFFER, DEFAULT_THRESHOLD } from './_lib.js';
+import { handle, db, eta, etaBy, isFixed, transitBrief, isNight, NIGHT_NOTE, finder, locate, kmapUrl, MODE_BY, push, fail, q, kstParts, kstAt, kstDate, kstHM, cascade, partsOf, departPlan, plannedMin, DEFAULT_BUFFER, DEFAULT_THRESHOLD } from './_lib.js';
 
 const CHECK_EVERY = 9.5 * 60e3; // 10분 간격(실행이 몇 초 흔들려도 건너뛰지 않게 조금 짧게)
 const REPEAT_WATCH = 3600e3;    // 자주 가는 길: 평소 출발 시각의 1시간 전부터 확인(모든 경로 똑같이. routes.window_hours는 이제 쓰지 않음)
@@ -24,25 +25,29 @@ const RENOTIFY_MIN = 5;         // 일정: 출발 알림 뒤 소요시간이 이
 const iso = ms => encodeURIComponent(new Date(ms).toISOString());
 
 /* '지금 약속' 예약을 일정과 같은 모양으로 바꿔서 같은 함수로 처리. 마지막으로 확인한 소요시간은 checks 대신 예약의 last_min에 저장 */
-const asItem = m => { const appt = Date.parse(m.appt_at); return { ...m, now: true, kind: 'now', name: `${m.dest_name} 약속`, date: kstDate(appt), arrive_time: kstHM(appt) }; };
+const asItem = m => { const appt = Date.parse(m.appt_at); return { ...m, now: true, kind: 'now', name: `${m.dest.name} 약속`, date: kstDate(appt), arrive_time: kstHM(appt) }; };
 const rowOf = r => `${r.now ? 'reminders' : 'routes'}?id=eq.${r.id}`;
 const linkOf = r => (r.now ? `/?now=${r.id}#late` : `/?route=${r.id}#plan`);
 const record = (r, today, min, alerted) => r.now
   ? db(rowOf(r), { method: 'PATCH', body: { last_min: min } })
   : db('checks', { method: 'POST', body: { route_id: r.id, depart_date: today, predicted_min: min, delta_min: min - r.baseline_min, alerted } });
 // late분 늦을 때 미뤄야 하는 바로 다음 일정. '지금 약속' 예약은 일정 목록에 없으므로 없음
-function nextLate(r, routes, late) {
+function nextLate(r, routes, late, lastMin) {
   const day = routes.filter(x => x.kind === 'once' && x.user_id === r.user_id && x.date === r.date).sort((a, b) => a.arrive_time.localeCompare(b.arrive_time));
   const i = day.findIndex(x => x.id === r.id);
-  return i < 0 ? undefined : cascade(day, i, late)[0];
+  const next = i < 0 ? undefined : cascade(day, i, late, x => plannedMin(x, lastMin.get(x.id)))[0];
+  return next && !next.over ? next : undefined;
 }
 
 const departKey = r => `${r.date}-${r.arrive_time}`.replace(/\D/g, ''); // 일정 시각을 바꾸면 값이 달라져서 다시 알림
 
+// 알림의 카카오맵 버튼 주소. 장소를 바로 찾지 못해도 알림은 늦지 않게 버튼 없이 보냄
+const mapOf = (r, where) => Promise.race([where(r).then(p => kmapUrl(r, p)).catch(() => undefined), new Promise(ok => setTimeout(ok, 3000).unref())]);
+
 // ① 출발 알림
 // 자동차·대중교통은 보통 ②에서 알림. 카카오 조회가 실패해 그때까지 못 보냈을 때만 여기서 마지막으로 확인한 소요시간으로 알림
 // list: 일정과 '지금 약속' 예약, lastMin: 자동차·대중교통 일정 id → 오늘 마지막으로 확인한 소요시간
-async function departAlerts(now, list, devs, bufferOf, lastMin) {
+async function departAlerts(now, list, devs, bufferOf, lastMin, where) {
   const hasDevice = uid => devs.some(d => d.user_id === uid);
   const items = [];
 
@@ -51,7 +56,7 @@ async function departAlerts(now, list, devs, bufferOf, lastMin) {
     const appt = kstAt(partsOf(r.date), r.arrive_time), min = plannedMin(r, lastMin.get(r.id)), latest = appt - min * 60e3;
     const key = departKey(r);
     if (latest <= now || latest - now > 4 * 3600e3 || r.depart_alert_key === key) continue;
-    items.push({ route: r.id, r, user: r.user_id, name: r.name, place: r.dest_name, appt, latest, min, by: MODE_BY[r.mode], url: linkOf(r),
+    items.push({ route: r.id, r, user: r.user_id, name: r.name, place: r.dest.name, appt, latest, min, by: MODE_BY[r.mode], url: linkOf(r),
       claim: () => db(`${rowOf(r)}${r.now ? '' : '&active=eq.true'}&or=(depart_alert_key.is.null,depart_alert_key.neq.${key})`, { method: 'PATCH', prefer: 'return=representation', body: { depart_alert_key: key, ...(isFixed(r.mode) ? {} : { alerted_min: min }) } }) });
   }
   if (!items.length) return [];
@@ -66,7 +71,7 @@ async function departAlerts(now, list, devs, bufferOf, lastMin) {
       const when = now >= x.latest ? '지금 바로 출발하세요.'
         : now >= plan.to ? `지금 출발하는 걸 추천해요. 늦어도 ${kstHM(x.latest)}에는 출발하세요.`
         : `${kstHM(plan.from)}~${kstHM(plan.to)}에 출발하는 걸 추천해요. 늦어도 ${kstHM(x.latest)}에는 출발하세요.`;
-      const payload = { title: `곧 출발할 시간이에요 · ${x.name}`, body: `${when} (${kstHM(x.appt)} ${x.place}, ${x.by || '차로'} 약 ${x.min}분)${x.r.mode === 'transit' ? `\n가장 최근에 확인한 시간이에요. 눌러서 지금 경로를 확인해 주세요.${isNight(now, x.appt) ? `\n${NIGHT_NOTE}` : ''}` : !isFixed(x.r.mode) ? '\n지금 교통을 확인하지 못해서 마지막으로 계산한 시간으로 알려 드려요.' : ''}`, url: x.url, tag: `depart-${x.route}`, map: kmapUrl(x.r) };
+      const payload = { title: `곧 출발할 시간이에요 · ${x.name}`, body: `${when} (${kstHM(x.appt)} ${x.place}, ${x.by || '차로'} 약 ${x.min}분)${x.r.mode === 'transit' ? `\n가장 최근에 확인한 시간이에요. 눌러서 지금 경로를 확인해 주세요.${isNight(now, x.appt) ? `\n${NIGHT_NOTE}` : ''}` : !isFixed(x.r.mode) ? '\n지금 교통을 확인하지 못해서 마지막으로 계산한 시간으로 알려 드려요.' : ''}`, url: x.url, tag: `depart-${x.route}`, map: await mapOf(x.r, where) };
       let sent = 0;
       for (const d of devs.filter(k => k.user_id === x.user)) {
         try {
@@ -108,15 +113,15 @@ const leaveText = (now, plan, latest) => now >= latest ? '지금 바로 출발' 
 const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 const BODY_MAX = 2600; // 웹 푸시는 약 4KB까지만 보낼 수 있어서, 경로가 많으면 뒤쪽 경로의 타는 곳 안내부터 뺌(앱을 열면 모두 보임)
 // opts: [최소 시간 경로, ...덜 힘든 경로들]
-function transitMessage(r, { now, appt, opts, buffer, routes, again }) {
+function transitMessage(r, { now, appt, opts, buffer, routes, again, lastMin }) {
   const line = (o, label) => {
     const latest = appt - o.min * 60e3;
     return `${label} ${o.min}분(${o.transfers ? `환승 ${o.transfers}번` : '환승 없음'}·걷기 ${o.walkMin}분) ${leaveText(now, departPlan(latest, buffer), latest)}`;
   };
   const [fast, ...easy] = opts, latest = appt - fast.min * 60e3, late = Math.round((now - latest) / 60e3);
-  let tail = `${r.arrive_time} ${r.dest_name}`;
+  let tail = `${r.arrive_time} ${r.dest.name}`;
   if (late > 0) {
-    const next = nextLate(r, routes, late);
+    const next = nextLate(r, routes, late, lastMin);
     tail += ` · 지금 출발해도 약 ${late}분 늦을 수 있어요.${next ? ` '${next.title}'은 ${next.to}로 미루는 걸 추천해요.` : ''}`;
   } else tail += ` · ${easy.length ? '빠른 길도 ' : ''}늦어도 ${kstHM(latest)}에는 출발하세요.`;
   if (isNight(now, appt)) tail += `\n${NIGHT_NOTE}`;
@@ -130,7 +135,7 @@ function transitMessage(r, { now, appt, opts, buffer, routes, again }) {
   };
 }
 // 확인할 때가 됐으면 조회하고, 필요하면 출발 알림을 보냄. 확인하지 않았으면 null
-async function checkTransit(r, { now, today, routes, targets, buffer, lastMin }) {
+async function checkTransit(r, { now, today, routes, targets, buffer, lastMin, where }) {
   const appt = kstAt(partsOf(r.date), r.arrive_time), key = departKey(r), told = r.depart_alert_key === key;
   const latest = appt - plannedMin(r, lastMin.get(r.id)) * 60e3;
   const from = departPlan(appt - r.baseline_min * 60e3, buffer).from - TRANSIT_WATCH;
@@ -138,7 +143,7 @@ async function checkTransit(r, { now, today, routes, targets, buffer, lastMin })
   if (r.last_checked_at && now - Date.parse(r.last_checked_at) < CHECK_EVERY) return null;
   if (!(await claimCheck(r, now))) return null;
 
-  const { options } = await etaBy('transit', { ox: r.origin_x, oy: r.origin_y, dx: r.dest_x, dy: r.dest_y });
+  const spot = await where(r), { options } = await etaBy('transit', spot);
   const min = options[0].min;
   lastMin.set(r.id, min);
   // 여러 경로를 보여 줄 때는 가장 오래 걸리는(먼저 나가야 하는) 경로를 기준으로 알림
@@ -148,10 +153,10 @@ async function checkTransit(r, { now, today, routes, targets, buffer, lastMin })
   const to = targets(r);
   let alerted = false;
   if ((first || again) && to.length) {
-    const msg = transitMessage(r, { now, appt, opts: options, buffer, routes, again });
+    const msg = transitMessage(r, { now, appt, opts: options, buffer, routes, again, lastMin });
     for (const d of to) {
       try {
-        if (await push(d.push, { ...msg, url: linkOf(r), tag: `depart-${r.id}`, map: kmapUrl(r) }) === 'gone') await db(`devices?id=eq.${q(d.id)}`, { method: 'PATCH', body: { push: null } });
+        if (await push(d.push, { ...msg, url: linkOf(r), tag: `depart-${r.id}`, map: kmapUrl(r, spot) }) === 'gone') await db(`devices?id=eq.${q(d.id)}`, { method: 'PATCH', body: { push: null } });
         else alerted = true;
       } catch (e) { console.error('push', d.id, e); }
     }
@@ -174,16 +179,16 @@ async function claimCheck(r, now, gap = CHECK_EVERY) {
 
 /* ---------- 자동차 일정 ---------- */
 // kind: first(출발 알림) · again(출발 알림 뒤 더 늘었을 때) · early(출발 알림 전에 크게 늘었을 때)
-function carMessage(r, { now, appt, min, buffer, routes, kind }) {
+function carMessage(r, { now, appt, min, buffer, routes, kind, lastMin }) {
   const latest = appt - min * 60e3, plan = departPlan(latest, buffer), late = Math.round((now - latest) / 60e3), more = min - r.baseline_min;
-  const info = `(${r.arrive_time} ${r.dest_name}, 차로 약 ${min}분${more >= RENOTIFY_MIN ? ` · 처음 예상보다 ${more}분 늘었어요` : ''})`;
+  const info = `(${r.arrive_time} ${r.dest.name}, 차로 약 ${min}분${more >= RENOTIFY_MIN ? ` · 처음 예상보다 ${more}분 늘었어요` : ''})`;
   if (kind === 'early') return {
     title: `평소보다 일찍 나가야 할 것 같아요 · ${r.name}`,
     body: `지금 상황이면 ${kstHM(plan.from)}~${kstHM(plan.to)}에 출발하는 걸 추천해요. ${info}\n출발할 무렵 다시 확인해서 알려 드릴게요.`
   };
   const title = kind === 'again' ? `차로 가는 시간이 ${min - r.alerted_min}분 늘었어요 · ${r.name}` : `곧 출발할 시간이에요 · ${r.name}`;
   if (late > 0) {
-    const next = nextLate(r, routes, late);
+    const next = nextLate(r, routes, late, lastMin);
     return { title, body: `지금 바로 출발하세요. 지금 출발해도 약 ${late}분 늦을 수 있어요. ${info}${next ? ` '${next.title}'은 ${next.to}로 미루는 걸 추천해요.` : ''}` };
   }
   const when = now >= latest ? '지금 바로 출발하세요.'
@@ -191,7 +196,7 @@ function carMessage(r, { now, appt, min, buffer, routes, kind }) {
   return { title, body: `${when} ${info}` };
 }
 // 확인할 때가 됐으면 조회하고, 필요하면 알림을 보냄. 확인하지 않았으면 null
-async function checkCar(r, { now, today, routes, targets, buffer, lastMin }) {
+async function checkCar(r, { now, today, routes, targets, buffer, lastMin, where }) {
   const appt = kstAt(partsOf(r.date), r.arrive_time), key = departKey(r), told = r.depart_alert_key === key;
   const latest = appt - plannedMin(r, lastMin.get(r.id)) * 60e3, plan = departPlan(latest, buffer);
   const start = departPlan(appt - r.baseline_min * 60e3, buffer).from - (r.baseline_min >= CAR_FAR_MIN ? 2 : 1) * 3600e3;
@@ -201,7 +206,7 @@ async function checkCar(r, { now, today, routes, targets, buffer, lastMin }) {
   const gap = !told && now >= soonAt && last < soonAt ? 30e3 : CHECK_EVERY;
   if (now - last < gap || !(await claimCheck(r, now, gap))) return null;
 
-  const { sec } = await eta({ ox: r.origin_x, oy: r.origin_y, dx: r.dest_x, dy: r.dest_y, departAt: latest });
+  const spot = await where(r), { sec } = await eta({ ...spot, departAt: latest });
   const min = Math.max(1, Math.round(sec / 60)), left = departPlan(appt - min * 60e3, buffer).from - now, to = targets(r);
   lastMin.set(r.id, min);
   const kind = told ? (r.alerted_min != null && min - r.alerted_min >= RENOTIFY_MIN ? 'again' : null)
@@ -209,10 +214,10 @@ async function checkCar(r, { now, today, routes, targets, buffer, lastMin }) {
     : r.alerted_min == null && min - r.baseline_min >= EARLY_MIN && left > EARLY_GAP ? 'early' : null; // 미리 알렸으면 alerted_min이 있음
   let alerted = false;
   if (kind) {
-    const msg = carMessage(r, { now, appt, min, buffer, routes, kind });
+    const msg = carMessage(r, { now, appt, min, buffer, routes, kind, lastMin });
     for (const d of to) {
       try {
-        if (await push(d.push, { ...msg, url: linkOf(r), tag: `depart-${r.id}`, map: kmapUrl(r) }) === 'gone') await db(`devices?id=eq.${q(d.id)}`, { method: 'PATCH', body: { push: null } });
+        if (await push(d.push, { ...msg, url: linkOf(r), tag: `depart-${r.id}`, map: kmapUrl(r, spot) }) === 'gone') await db(`devices?id=eq.${q(d.id)}`, { method: 'PATCH', body: { push: null } });
         else alerted = true;
       } catch (e) { console.error('push', d.id, e); }
     }
@@ -243,12 +248,13 @@ export default handle(async (req, res) => {
   let purged;
   try { purged = await purgeEnded(now, today); }
   catch (e) { console.error('purgeEnded', e); purged = { error: e.message }; } // 지우기에 실패해도 알림은 보내고, 다음 실행 때 다시 지움
-  const routes = (await db(`routes?active=eq.true&or=(kind.neq.once,date.gte.${today})`)).filter(r => r.baseline_min != null);
+  const routes = (await db(`routes?active=eq.true&or=(kind.neq.once,date.gte.${today})`)).filter(r => r.baseline_min != null && r.origin && r.dest); // 장소를 다시 골라야 하는 예전 일정·경로는 쉼
   const devs = await db('devices?push=not.is.null&select=id,user_id,push');
   const sets = await db('user_settings?select=user_id,buffer_min,threshold_min');
   const bufferOf = uid => { const s = sets.find(k => k.user_id === uid); return s ? s.buffer_min : DEFAULT_BUFFER; };
   const thresholdOf = uid => { const s = sets.find(k => k.user_id === uid); return s ? s.threshold_min : DEFAULT_THRESHOLD; };
   const targets = r => devs.filter(d => (r.user_id ? d.user_id === r.user_id : d.id === r.device_id));
+  const where = finder();
   const out = [], rems = (await db(`reminders?appt_at=gt.${iso(now)}`)).map(asItem);
   const watched = routes.filter(r => r.kind === 'once' && !isFixed(r.mode) && r.last_checked_at).map(r => r.id), lastMin = new Map();
   if (watched.length) for (const c of await db(`checks?route_id=in.(${watched.join(',')})&depart_date=eq.${today}&order=checked_at`)) lastMin.set(c.route_id, c.predicted_min);
@@ -258,7 +264,7 @@ export default handle(async (req, res) => {
   for (const r of [...routes, ...rems]) {
     if (r.kind === 'once' || r.now) {
       if (isFixed(r.mode)) continue;
-      try { const done = await (r.mode === 'transit' ? checkTransit : checkCar)(r, { now, today, routes, targets, buffer: bufferOf(r.user_id), lastMin }); if (done) out.push(done); }
+      try { const done = await (r.mode === 'transit' ? checkTransit : checkCar)(r, { now, today, routes, targets, buffer: bufferOf(r.user_id), lastMin, where }); if (done) out.push(done); }
       catch (e) { console.error(r.id, e); out.push({ id: r.id, error: e.message }); }
       continue;
     }
@@ -271,7 +277,8 @@ export default handle(async (req, res) => {
     try {
       if (!(await claimCheck(r, now))) continue;
 
-      const { sec } = await eta({ ox: r.origin_x, oy: r.origin_y, dx: r.dest_x, dy: r.dest_y, vias: r.vias || [], departAt: dep });
+      const [spot, vias] = await Promise.all([where(r), Promise.all((r.vias || []).map(locate))]);
+      const { sec } = await eta({ ...spot, vias, departAt: dep });
       const pred = Math.round(sec / 60), delta = pred - r.baseline_min;
       let alerted = false;
 
@@ -300,7 +307,7 @@ export default handle(async (req, res) => {
 
   // ① 출발 알림
   let departs;
-  try { departs = await departAlerts(now, [...routes, ...rems], devs, bufferOf, lastMin); }
+  try { departs = await departAlerts(now, [...routes, ...rems], devs, bufferOf, lastMin, where); }
   catch (e) { console.error('departAlerts', e); departs = { error: e.message }; }
 
   res.json({ date: today, time: kstHM(now), checked: out.length, results: out, departs, purged });
