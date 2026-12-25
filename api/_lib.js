@@ -4,9 +4,15 @@ import webpush from 'web-push';
 /* ---------- 응답 ---------- */
 export const handle = fn => async (req, res) => {
   try { await fn(req, res); }
-  catch (e) { console.error(e); res.status(e.status || 500).json({ error: String(e.message || e) }); }
+  catch (e) {
+    console.error(e);
+    // 사용자가 장소나 경로를 찾다가 실패하면 이유만 남김(검색어·장소는 남기지 않음)
+    if (e.why && req.user && !req.quiet) await logEvent(req.user.id, 'route_fail', { why: e.why, mode: String((req.query || {}).mode || (req.body || {}).mode || 'car').slice(0, 10) });
+    res.status(e.status || 500).json({ error: String(e.message || e) });
+  }
 };
-export const fail = (status, message) => Object.assign(new Error(message), { status });
+// why: 카카오 검색·길찾기가 실패한 이유(이용 기록에 남김)
+export const fail = (status, message, why) => Object.assign(new Error(message), { status, why });
 export const isDevice = s => typeof s === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(s);
 export const num = v => { const n = v === null || v === '' ? NaN : Number(v); if (!Number.isFinite(n)) throw fail(400, '좌표가 올바르지 않아요'); return n; };
 
@@ -55,11 +61,11 @@ export async function kakao(url) {
   const call = () => fetch(url, { headers: { Authorization: `KakaoAK ${key}` }, signal: AbortSignal.timeout(6000) }).catch(e => { console.error('kakao', e.name); return null; });
   let r = await call();
   if (!r || r.status >= 500) { await new Promise(ok => setTimeout(ok, 300)); r = await call(); }
-  if (!r) throw fail(504, '카카오 길찾기 서버가 응답하지 않아요. 잠시 뒤 다시 시도해 주세요');
+  if (!r) throw fail(504, '카카오 길찾기 서버가 응답하지 않아요. 잠시 뒤 다시 시도해 주세요', 'timeout');
   const j = await r.json().catch(() => ({}));
-  if (r.status === 429 || j.code === -10) throw fail(429, '카카오 사용량 한도를 넘었어요. 잠시 뒤 다시 시도해 주세요');
+  if (r.status === 429 || j.code === -10) throw fail(429, '카카오 사용량 한도를 넘었어요. 잠시 뒤 다시 시도해 주세요', 'quota');
   if (!r.ok && typeof j.status === 'string') return j; // 경로 조회가 '경로 없음' 같은 이유(status)를 오류 코드와 함께 준 경우
-  if (!r.ok) throw fail(502, `카카오 API 오류 ${r.status}: ${j.msg || j.message || JSON.stringify(j).slice(0, 160)}`);
+  if (!r.ok) throw fail(502, `카카오 API 오류 ${r.status}: ${j.msg || j.message || JSON.stringify(j).slice(0, 160)}`, 'kakao_error');
   return j;
 }
 
@@ -86,7 +92,7 @@ export async function eta({ ox, oy, dx, dy, departAt = null, vias = [] }) {
     : `https://apis-navi.kakaomobility.com/v1/directions?${q}`;
   const j = await kakao(url);
   const rt = j.routes && j.routes[0];
-  if (!rt || rt.result_code !== 0) throw fail(422, (rt && ROUTE_ERRORS[rt.result_code]) || (rt && rt.result_msg) || '경로를 찾지 못했어요');
+  if (!rt || rt.result_code !== 0) throw fail(422, (rt && ROUTE_ERRORS[rt.result_code]) || (rt && rt.result_msg) || '경로를 찾지 못했어요', `car_${rt ? rt.result_code : 'none'}`);
   return { sec: rt.summary.duration, meters: rt.summary.distance, future: !!future };
 }
 
@@ -116,7 +122,7 @@ export async function locate(p) {
     if (d) return { x: +d.x, y: +d.y, live: d.place_name };
     if (!j.meta || j.meta.is_end) break;
   }
-  throw fail(422, `카카오에서 '${p.name}' 장소를 찾지 못했어요. 장소를 다시 골라 주세요`);
+  throw fail(422, `카카오에서 '${p.name}' 장소를 찾지 못했어요. 장소를 다시 골라 주세요`, 'place_gone');
 }
 // 보여 줄 이름: 사용자가 이름을 따로 붙이지 않았으면(이름=검색어) 방금 찾은 정식 이름. 알림에만 쓰고 저장하지 말 것 (화면 app.js의 nameOf와 같은 규칙)
 const shown = (p, at) => (p && p.id && p.name === p.word && at.live) || (p ? p.name : '');
@@ -143,7 +149,7 @@ const posNum = v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? 
 async function fixedEta(mode, p) {
   const j = await routing(mode === 'walk' ? 'walk' : 'bicycle', p);
   const sec = posNum(j.route?.properties?.totalTime);
-  if (j.status !== 'OK' || !sec) { console.error('routing', mode, j.status); throw fail(422, STATUS_ERRORS[j.status] || NO_ROUTE); }
+  if (j.status !== 'OK' || !sec) { console.error('routing', mode, j.status); throw fail(422, STATUS_ERRORS[j.status] || NO_ROUTE, String(j.status && j.status !== 'OK' ? j.status : 'no_route').slice(0, 40)); }
   return { sec };
 }
 
@@ -183,7 +189,7 @@ export function pickTransit(options) {
 async function transitEta(p) {
   const j = await routing('publictraffic', p);
   const options = pickTransit((j.status === 'OK' && Array.isArray(j.routes) ? j.routes : []).map(transitOption).filter(Boolean));
-  if (!options.length) { console.error('routing transit', j.status); throw fail(422, STATUS_ERRORS[j.status] || NO_ROUTE); }
+  if (!options.length) { console.error('routing transit', j.status); throw fail(422, STATUS_ERRORS[j.status] || NO_ROUTE, String(j.status && j.status !== 'OK' ? j.status : 'no_route').slice(0, 40)); }
   return { sec: options[0].sec, options };
 }
 // 이동 방식에 맞는 소요시간. 대중교통은 { sec, options: [최소 시간 경로, ...덜 힘든 경로들] }
@@ -237,6 +243,19 @@ export async function db(path, { method = 'GET', body, prefer } = {}) {
 }
 export const q = v => encodeURIComponent(String(v));
 
+/* ---------- 이용 기록 (events) ---------- */
+// day('YYYY-MM-DD'): 서버가 남기는 알림 발송·교통 확인은 시각이 카카오 소요시간으로 계산한 값이라 날짜만 남김(그날 0시로 저장)
+// 기록에 실패해도 하던 일은 계속함. must: 꼭 저장해야 하는 기록(설문 답변)이면 오류를 냄
+export async function logEvent(uid, type, data = {}, { device = null, day = null, must = false } = {}) {
+  try { await db('events', { method: 'POST', body: { device_id: device, user_id: uid || null, type, data, ...(day ? { created_at: `${day}T00:00:00+09:00` } : {}) } }); }
+  catch (e) { if (must) throw e; console.error('logEvent', type, e); }
+}
+// 구독이 만료된 기기: 더 보내지 않게 지우고 알림이 꺼진 것으로 남김. d: { id, user_id }
+export async function dropDevice(d, day = kstDate()) {
+  await db(`devices?id=eq.${q(d.id)}`, { method: 'PATCH', body: { push: null } });
+  await logEvent(d.user_id, 'push_off', { how: 'expired' }, { device: d.id, day });
+}
+
 /* ---------- 로그인 (Supabase Auth) ---------- */
 export async function gotrue(path, { method = 'POST', body, token } = {}) {
   const { base, key } = supa();
@@ -250,7 +269,7 @@ export async function requireUser(req) {
   const { ok, status, j } = await gotrue('user', { method: 'GET', token: m[1] }).catch(e => { console.error('gotrue', e); return { ok: false, status: 503, j: {} }; });
   if (status >= 500 || status === 429) throw fail(503, '로그인을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요'); // 로그인 서버의 일시적인 문제. 401로 답하면 화면이 로그아웃함
   if (!ok || !j.id) throw fail(401, '로그인이 만료됐어요. 다시 로그인해 주세요');
-  return { id: j.id, email: j.email };
+  return (req.user = { id: j.id, email: j.email });
 }
 export async function optionalUser(req) { try { return await requireUser(req); } catch (e) { return null; } }
 
@@ -277,11 +296,11 @@ export function cascade(list, idx, delay, minOf) {
 }
 
 /* ---------- 웹 푸시 ---------- */
-// 성공하면 true, 구독이 만료됐으면 'gone'
-export async function push(sub, payload) {
+// 성공하면 true, 구독이 만료됐으면 'gone'. ttl: 휴대폰이 꺼져 있을 때 기다리는 시간(초)
+export async function push(sub, payload, ttl = 1800) {
   webpush.setVapidDetails(process.env.VAPID_SUBJECT || 'mailto:team9@example.com', process.env.VAPID_PUBLIC_KEY, process.env.VAPID_PRIVATE_KEY);
   try {
-    await webpush.sendNotification(sub, JSON.stringify(payload), { TTL: 1800, urgency: 'high' });
+    await webpush.sendNotification(sub, JSON.stringify(payload), { TTL: ttl, urgency: 'high' });
     return true;
   } catch (e) {
     if (e.statusCode === 404 || e.statusCode === 410) return 'gone';
@@ -295,7 +314,7 @@ export async function pushUser(userId, payload) {
   let sent = 0;
   for (const d of ds) {
     const r = await push(d.push, payload);
-    if (r === 'gone') await db(`devices?id=eq.${q(d.id)}`, { method: 'PATCH', body: { push: null } });
+    if (r === 'gone') await dropDevice({ ...d, user_id: userId });
     else sent++;
   }
   return sent;

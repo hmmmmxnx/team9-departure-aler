@@ -91,6 +91,7 @@ label{display:block;font-weight:600;font-size:15px;margin:16px 0 6px}
 .rm{display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);padding:12px 0}.rm:first-child{border-top:0}.rm>div{flex:1;min-width:0;overflow-wrap:anywhere}.rm p{margin:2px 0 0}.rm button{flex:none}
 dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0;background:var(--card);color:var(--ink)}dialog::backdrop{background:rgba(0,0,0,.5)}
 .set{padding:18px}.set h2{font-size:20px}.set h3{font-size:16px;margin-top:16px}.set .chips button,#b-th button{flex:1;padding-left:4px;padding-right:4px;white-space:nowrap}.set button:disabled,#b-th button:disabled{opacity:.5}
+#sv-list .chips button{flex:0 1 auto;padding:4px 13px;white-space:normal}
 .tt-scroll{max-height:calc(100dvh - 250px);overflow-y:auto;margin-top:10px}.tt-grid{position:relative;margin:10px 0}
 .tt-h{position:absolute;left:0;right:0;border-top:1px solid var(--line)}.tt-h span{position:absolute;top:-9px;left:0;width:38px;background:var(--card);color:var(--mute);font-size:12px;line-height:18px}
 .tt-lane{position:absolute;left:44px;right:0;top:0;bottom:0}
@@ -190,6 +191,9 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
   <button type="button" class="full hide" id="push-toggle" style="margin-top:0"></button>
   <button type="button" class="full hide" id="push-test" style="margin-top:8px">테스트 알림 보내기</button>
   <p id="push-test-msg" class="muted" aria-live="polite" style="margin:8px 0 0"></p>
+  <h3>의견 보내기</h3>
+  <p class="muted" style="margin:4px 0 10px">불편했던 점을 알려 주시면 앱을 고치는 데 참고할게요.</p>
+  <button type="button" class="full" id="fb-open" style="margin-top:0">불편한 점 보내기</button>
   <button type="button" class="full" id="set-close" style="margin-top:8px">닫기</button>
 </div></dialog>
 <!-- 예약한 알림 -->
@@ -284,6 +288,22 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
   <div id="pl-pick-wrap"><label>장소</label><div id="pl-pick"></div></div>
   <p id="pl-msg" class="muted" aria-live="polite" style="margin:12px 0 0"></p>
   <div class="row"><button type="button" class="ghost" id="pl-no">취소</button><button type="submit" class="pri" id="pl-yes">저장</button></div>
+</form></dialog>
+<!-- 설문: 질문은 서버(api/_survey.js)에서 받아서 그림 -->
+<dialog id="sv" aria-labelledby="sv-title"><form class="set" id="sv-form" novalidate>
+  <h2 id="sv-title" tabindex="-1" autofocus style="outline:none;line-height:1.35"></h2>
+  <p class="muted" id="sv-sub" style="margin:4px 0 0">1분이면 끝나요. 답변은 앱을 고치는 데만 써요.</p>
+  <div id="sv-list"></div>
+  <p id="sv-msg" class="err" aria-live="polite" style="margin:12px 0 0"></p>
+  <div class="row"><button type="button" class="ghost" id="sv-skip">건너뛰기</button><button type="submit" class="pri" id="sv-send">보내기</button></div>
+</form></dialog>
+<!-- 불편한 점 보내기 -->
+<dialog id="fb" aria-labelledby="fb-title"><form class="set" id="fb-form" novalidate>
+  <h2 id="fb-title" tabindex="-1" autofocus style="outline:none">불편한 점 보내기</h2>
+  <label id="fb-k">어떤 점인가요?</label><div class="chips" id="fb-kind" role="group" aria-labelledby="fb-k"></div>
+  <label for="fb-text">내용</label><textarea id="fb-text" maxlength="1000" placeholder="불편했던 점이나 바뀌었으면 하는 점을 편하게 적어 주세요"></textarea>
+  <p id="fb-msg" class="err" aria-live="polite" style="margin:12px 0 0"></p>
+  <div class="row"><button type="button" class="ghost" id="fb-no">취소</button><button type="submit" class="pri" id="fb-send">보내기</button></div>
 </form></dialog>
 <!-- 시간표 -->
 <dialog id="tt" aria-labelledby="tt-title"><div class="set">

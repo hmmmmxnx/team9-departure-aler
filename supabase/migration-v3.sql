@@ -1,4 +1,4 @@
--- v3 업데이트: 출발 시각 알림, 여유 시간·막힘 알림 기준 설정, 일정의 소요시간 다시 확인, 일정의 이동 방식 선택, 끝난 일정의 소요시간 지우기, 1분마다 확인, 만날 사람 이름 저장, 자주 쓰는 장소 저장, 카카오에서 받은 장소 이름·좌표 지우기
+-- v3 업데이트: 출발 시각 알림, 여유 시간·막힘 알림 기준 설정, 일정의 소요시간 다시 확인, 일정의 이동 방식 선택, 끝난 일정의 소요시간 지우기, 1분마다 확인, 만날 사람 이름 저장, 자주 쓰는 장소 저장, 설문, 카카오에서 받은 장소 이름·좌표 지우기
 -- Supabase > SQL Editor > 새 쿼리에 붙여 넣고 Run (여러 번 실행해도 괜찮아요)
 -- 순서: 이 SQL을 먼저 실행하고, 바로 이어서 새 코드를 배포(Merge)하세요.
 -- 비밀 키를 적을 곳은 없어요. 그대로 실행하면 돼요.
@@ -88,11 +88,39 @@ create table if not exists places (
   unique (user_id, label)
 );
 
+-- 설문 진행 상태(답변은 events 표의 survey_answer). kind: main(출발 알림) · route(자주 가는 길). 규칙은 api/_survey.js
+create table if not exists surveys (
+  user_id uuid not null,
+  kind text not null,
+  answered int not null default 0,       -- 응답한 횟수(2번이면 끝)
+  answered_on date,                      -- 마지막으로 응답한 날
+  skips int not null default 0,          -- 연달아 건너뛴 횟수
+  ignores int not null default 0,        -- 연달아 무시한 요청 알림 수
+  missed_on date,                        -- 마지막으로 건너뛰거나 무시한 날
+  asked_on date,                         -- 마지막으로 요청 알림을 보낸 날
+  ask_done boolean not null default true, -- 그 요청을 눌렀거나, 응답했거나, 무시로 셌으면 true
+  primary key (user_id, kind)
+);
+-- 설문을 보여 줄 때가 됐는지 확인하는 데 쓰는 값. departs: 출발 알림을 받은 약속 수, watch_days: 자주 가는 길을 확인한 날 수
+create or replace view survey_stats with (security_invoker = true) as
+  select user_id,
+    count(distinct data->>'id') filter (where type = 'alert_sent' and data->>'kind' = 'depart' and data->>'ok' = 'true')::int as departs,
+    count(distinct created_at) filter (where type = 'route_check')::int as watch_days
+  from events where user_id is not null and type in ('alert_sent', 'route_check') group by user_id;
+create index if not exists events_user_idx on events(user_id, type);
+
+alter table surveys       enable row level security;
 alter table places        enable row level security;
 alter table contacts      enable row level security;
 alter table user_settings enable row level security;
 alter table reminders     enable row level security;
-grant all on user_settings, reminders, contacts, places to service_role;
+grant all on user_settings, reminders, contacts, places, surveys to service_role;
+-- 브라우저용 키로는 볼 수 없고 서버만 볼 수 있게
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'anon') then revoke all on survey_stats, surveys from anon, authenticated; end if;
+end $$;
+grant select on survey_stats to service_role;
 
 -- 이미 켜 둔 10분 간격 실행을 1분 간격으로 변경 (교통 확인은 서버가 계속 10분마다만 해요)
 do $$

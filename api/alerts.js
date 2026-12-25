@@ -5,7 +5,7 @@
 // POST   { origin, dest, mode, appt, min }   '지금 약속' 출발 알림 예약 (origin·dest: _lib.js의 '장소' 모양, appt: UTC 밀리초, min: 화면에 보여 준 소요시간)
 //        그 뒤 확인과 알림은 cron이 '일정'과 같은 규칙으로 함
 // DELETE /api/alerts?id=                     예약 취소
-import { handle, db, fail, placeIn, q, requireUser, plannedMin, MODES, BUFFERS, DEFAULT_BUFFER, THRESHOLDS, DEFAULT_THRESHOLD } from './_lib.js';
+import { handle, db, fail, placeIn, q, requireUser, plannedMin, MODES, BUFFERS, DEFAULT_BUFFER, THRESHOLDS, DEFAULT_THRESHOLD, logEvent, kstDate, kstHM } from './_lib.js';
 
 // told: 출발 알림을 이미 보냈는지
 const out = r => ({
@@ -54,14 +54,18 @@ export default handle(async (req, res) => {
     };
     // 같은 시각의 약속을 다시 예약하면 이전 예약을 바꿈
     let [row] = await db(`reminders?user_id=eq.${uid}&appt_at=eq.${q(appt_at)}`, { method: 'PATCH', prefer: 'return=representation', body });
-    if (!row) [row] = await db('reminders', { method: 'POST', prefer: 'return=representation', body: { user_id: user.id, appt_at, ...body } });
+    if (!row) {
+      [row] = await db('reminders', { method: 'POST', prefer: 'return=representation', body: { user_id: user.id, appt_at, ...body } });
+      await logEvent(user.id, 'remind_on', { id: row.id, date: kstDate(appt), time: kstHM(appt), mode: b.mode });
+    }
     return res.json({ reminder: out(row) });
   }
 
   if (req.method === 'DELETE') {
     const id = String(req.query.id || '');
     if (!/^[0-9a-f-]{36}$/.test(id)) throw fail(400, '잘못된 요청이에요');
-    await db(`reminders?id=eq.${q(id)}&user_id=eq.${uid}`, { method: 'DELETE' });
+    const gone = await db(`reminders?id=eq.${q(id)}&user_id=eq.${uid}`, { method: 'DELETE', prefer: 'return=representation' });
+    if (gone.length) await logEvent(user.id, 'remind_off', { id });
     return res.json({ ok: true });
   }
   throw fail(405, '지원하지 않는 요청이에요');

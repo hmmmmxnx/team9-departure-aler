@@ -12,8 +12,10 @@
 // PATCH  { id, kind:'repeat', ... }      고정 경로 수정(등록할 때와 같은 항목을 모두 보냄. { confirm }도 등록할 때와 같음)
 // PUT    { action:'claim', device }      로그인 전에 이 기기로 만든 경로를 내 계정으로 옮기기
 // DELETE /api/routes?id=                 삭제
-import { handle, db, eta, etaBy, isFixed, MODES, fail, isDevice, placeIn, samePlace, locate, q, requireUser, kstParts, kstAt, kstDate, kstHM, toMin, fromMin, partsOf, DEFAULT_THRESHOLD } from './_lib.js';
+import { handle, db, eta, etaBy, isFixed, MODES, fail, isDevice, placeIn, samePlace, locate, q, requireUser, kstParts, kstAt, kstDate, kstHM, toMin, fromMin, partsOf, DEFAULT_THRESHOLD, logEvent } from './_lib.js';
 
+// 이용 기록에 남길 약속 정보
+const apptLog = r => ({ id: r.id, date: r.date, time: r.arrive_time, mode: r.mode });
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const SAME_END = '끝나는 시각이 약속 시각과 같아요. 다시 확인해 주세요'; // 약속 시각보다 이르면 다음 날에 끝나는 일정
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -61,7 +63,7 @@ function relink(day, { skip, keep, lenient } = {}) {
     try { return { r, body: { origin: o, ...timing(r, await travelMin(o, r.dest, arriveMs(r), r.mode)) } }; }
     catch (e) {
       if (lenient) return stay;
-      throw fail(e.status || 502, `뒤 일정 '${r.name}'의 이동 시간을 다시 계산하지 못해서 바꾸지 않았어요. ${e.message}`);
+      throw fail(e.status || 502, `뒤 일정 '${r.name}'의 이동 시간을 다시 계산하지 못해서 바꾸지 않았어요. ${e.message}`, e.why);
     }
   })).then(a => a.filter(Boolean));
 }
@@ -156,6 +158,7 @@ export default handle(async (req, res) => {
       row = { user_id: user.id, kind: 'repeat', ...r.row };
     }
     const [saved] = await db('routes', { method: 'POST', prefer: 'return=representation', body: row });
+    await (saved.kind === 'once' ? logEvent(user.id, 'schedule_add', { ...apptLog(saved), from_prev: saved.from_prev }) : logEvent(user.id, 'route_add', { id: saved.id }));
     return res.json({ route: saved, changed: await saveLinks(links) });
   }
 
@@ -172,6 +175,7 @@ export default handle(async (req, res) => {
       const [saved] = await db(mine, { method: 'PATCH', prefer: 'return=representation', body: { ...r.row, ...(r.moved ? { last_alert_date: null, last_checked_at: null } : {}) } });
       if (!saved) throw fail(404, '경로를 찾지 못했어요');
       if (r.moved) await db(`checks?route_id=eq.${q(id)}`, { method: 'DELETE' });
+      await logEvent(user.id, 'route_edit', { id });
       return res.json({ route: saved });
     }
     if (usual !== undefined) {
@@ -188,6 +192,7 @@ export default handle(async (req, res) => {
       if (b.end_time === r.arrive_time) throw fail(400, SAME_END);
       const [saved] = await db(mine, { method: 'PATCH', prefer: 'return=representation', body: { end_time: b.end_time } });
       if (!saved) throw fail(404, '일정을 찾지 못했어요');
+      await logEvent(user.id, 'schedule_end', { id });
       return res.json({ ok: true, route: saved });
     }
     const full = !!b.dest;
@@ -234,6 +239,7 @@ export default handle(async (req, res) => {
     const [saved] = await db(`routes?id=eq.${q(id)}&user_id=eq.${uid}&active=eq.true`, { method: 'PATCH', prefer: 'return=representation', body });
     if (!saved) throw fail(404, '일정을 찾지 못했어요');
     if (min) await db(`checks?route_id=eq.${q(id)}`, { method: 'DELETE' });
+    await logEvent(user.id, full ? 'schedule_edit' : 'schedule_move', apptLog(saved));
     return res.json({ ok: true, route: saved, changed: await saveLinks([...links, ...oldLinks]) });
   }
 
@@ -250,6 +256,7 @@ export default handle(async (req, res) => {
     const id = String(req.query.id || '');
     if (!/^[0-9a-f-]{36}$/.test(id)) throw fail(400, '잘못된 요청이에요');
     const [gone] = await db(`routes?id=eq.${q(id)}&user_id=eq.${uid}&active=eq.true`, { method: 'PATCH', prefer: 'return=representation', body: { active: false } });
+    if (gone) await logEvent(user.id, gone.kind === 'once' ? 'schedule_delete' : 'route_delete', { id });
     if (!gone || gone.kind !== 'once') return res.json({ ok: true });
     // 이미 시작한 일정을 지우면 사용자는 그 장소에 있으므로 뒤 일정의 출발지를 그대로 둠
     const links = await relink(await dayRoutes(uid, gone.date), { keep: arriveMs(gone) <= Date.now(), lenient: true });

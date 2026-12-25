@@ -93,11 +93,42 @@ npx web-push generate-vapid-keys
 - `tones`: 저장·기억된 말투
 - `contacts`: 저장한 '만날 사람' 이름과 마지막으로 쓴 말투
 - `places`: 저장한 '자주 쓰는 장소'의 이름, 검색어, 카카오 장소 ID(현재 위치로 저장했으면 좌표). 집 위치를 알 수 있는 정보라 조심해서 다뤄 주세요
-- `events`: 도착 확인(check), 일정 추가·수정·미루기, 연쇄 계산, 캘린더 추가, 메시지 전송 방법(send: share/sms/copy, 말투, 문구를 고쳤는지), 경로 등록, 알림 켜기, 알림 눌러서 열기
+- `events`: 이용 기록. 누가(`user_id`) 언제(`created_at`) 무엇을(`type`) 했는지와 약속·경로 번호(`data`의 `id`)가 순서대로 쌓여요. 아래 '이용 기록과 주간 지표' 참고
+- `surveys`: 설문 진행 상태(몇 번 응답했는지, 연달아 몇 번 건너뛰거나 무시했는지). 답변은 `events`의 `survey_answer`에 있어요
 - `checks`: 서버가 경로를 확인한 시각, 예측 소요시간, 평소 대비 차이, 알림 여부 (오늘 기록만 남아요. 날짜가 바뀌면 지워지고, '일정'의 기록은 일정이 끝나면 바로 지워져요. '자주 가는 길'은 확인한 시각과 알림 여부만 남고 소요시간은 저장하지 않아요)
 - `reminders`: '지금 약속'에서 예약한 출발 알림(약속 장소 이름, 시각, 보낸 시각)
 - `user_settings`: 참여자가 고른 여유 시간과 막힘 알림 기준
 - `routes`: 참여자가 등록한 경로와 일정
+
+## 이용 기록과 주간 지표 (Cycle 3)
+**매주 할 일**: Supabase SQL Editor에 `supabase/metrics.sql`을 붙여 넣고, 맨 위의 팀원 이메일을 바꾼 뒤 Run. 퍼널·활성화율·리텐션·North Star Metric·KPI·설문 결과가 표로 나와요. Export로 CSV를 저장해 두세요. 막힌 이유나 설문 답변 원문은 `supabase/metrics-detail.sql`에서 필요한 것만 골라 실행해요. 둘 다 보기만 하고 아무것도 바꾸지 않아요. 팀원 이메일을 적은 파일은 GitHub에 올리지 마세요.
+
+**배포한 날 점검**: 팀원이 가입 → 알림 켜기 → 일정 추가 → 출발 알림 받기를 직접 해 보고, `metrics-detail.sql`의 1번으로 `signup` → `push_on` → `schedule_add` → `alert_sent`가 남았는지 확인해요. 지난 행동은 다시 기록할 수 없으니 홍보하기 전에 해 주세요.
+
+| `type` | 뜻 |
+|---|---|
+| `signup` `login` `app_open` | 가입(기기 종류, 홈 화면 앱인지), 로그인, 앱을 엶(하루 한 번, 처음 보인 탭) |
+| `schedule_add` `schedule_edit` `schedule_move` `schedule_end` `schedule_delete` | 일정 추가·수정·미루기·끝나는 시각 변경·삭제 |
+| `remind_on` `remind_off` | '지금 약속' 알림 예약·취소 |
+| `route_add` `route_edit` `route_delete` | 자주 가는 길 등록·수정·삭제 |
+| `form_leave` | 등록 창을 열고 등록하지 않음(schedule 일정, route 자주 가는 길) |
+| `push_on` `push_off` | 알림 켜기·끄기(user 직접 끔, logout 로그아웃, expired 만료). `auto`는 다시 로그인해서 저절로 켜진 것 |
+| `push_fail` | 알림을 켜지 못함(ios 홈 화면에 추가해야 함, denied 거부, closed 고르지 않음, none 지원하지 않음, error 그 밖의 오류) |
+| `alert_sent` | 알림 발송(depart 출발, delay 지연, jam 막힘, ok 성공 여부). 날짜만 남음 |
+| `route_check` | 알림이 켜진 자주 가는 길의 교통을 확인한 날. 날짜만 남음 |
+| `open_from_alert` `map_open` | 알림을 눌러 엶, 카카오맵에서 경로 보기(app 화면, alert 알림) |
+| `search_none` `route_fail` | 장소 검색 결과 없음, 경로 찾기 실패와 이유 |
+| `check` `send` `feature` `cascade` `calendar` `buffer_set` `threshold_set` `place_save` | 도착 시간 확인, 늦음 메시지, 시간표·'늦을 것 같아요' 창 열기, 뒤 일정 계산, 캘린더 추가, 설정 변경, 자주 쓰는 장소 저장 |
+| `survey_show` `survey_skip` `survey_answer` `survey_ask` `survey_open` `feedback` | 설문 띄움·건너뜀·답변, 요청 알림 보냄·누름, 불편한 점 |
+
+검색어, 장소, 이동 시간, 몇 분 늦는지는 이용 기록에 남기지 않아요.
+
+**설문**(규칙과 질문은 `api/_survey.js`)
+- ① 출발 알림을 받은 약속이 2개가 되면 앱을 열 때마다 나오고, 저녁 8시에 하루 한 번 알림으로 요청해요. 응답하고 4일이 지나고 모두 5개가 되면 한 번 더 물어요.
+- ② 자주 가는 길의 교통을 3일 이상 확인하면 물어요. 응답하고 4일이 지나면 한 번 더 물어요.
+- 둘 다 해당하면 요청 알림은 하나만 보내고, ①에 응답하면 바로 이어서 ②가 나와요. ①을 건너뛰면 ②도 건너뛴 것으로 세요(`survey_skip`에 `unseen`으로 표시).
+- 연달아 3번 건너뛰거나 요청 알림을 3번 무시하면 3일 동안 쉬어요. 출발·지연·막힘 알림을 눌러 열었을 때는 띄우지 않아요.
+- ③ 설정의 '불편한 점 보내기'는 언제든 쓸 수 있어요.
 
 ## 알아 둘 점
 - **소요시간 지우기**: '일정'은 끝나는 시각(없으면 약속 시각 1시간 뒤)이 지나거나 삭제하면, '지금 약속' 알림 예약은 약속 시각이 지나면 서버가 1분 안에 저장된 소요시간을 지워요. 일정 이름·시각·장소는 남아요. '자주 가는 길'은 사용자가 적은 평소 소요시간만 저장하고, 카카오가 계산한 소요시간은 저장하지 않아요. 매일 교통 확인 기록은 날짜가 바뀌면 지워져요.

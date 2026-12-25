@@ -9,9 +9,12 @@
 //    - 자주 가는 길: 출발 1시간 전부터 확인하고, 평소보다 막히면(기준은 설정에서 고른 5·10·15·20분) 하루 한 번 알림
 //      평소 소요시간은 사용자가 직접 적은 값이고, 카카오가 계산한 소요시간은 저장하지 않음
 // ③ 소요시간 지우기: 끝난(또는 삭제한) 일정의 소요시간과 약속 시각이 지난 '지금 약속' 예약을 바로 지움. 교통 확인 기록은 날짜가 바뀌면 모두 지움
+// ④ 설문 요청 알림: 저녁 8시대에 하루 한 번(_survey.js)
+// 알림을 보내거나 '자주 가는 길'을 확인하면 이용 기록(alert_sent, route_check)을 날짜만 남김
 // 장소의 좌표는 저장하지 않으므로 확인할 때마다 카카오에서 다시 찾아 씀(_lib.js의 finder)
 // 호출 예: GET /api/cron  (헤더 Authorization: Bearer <CRON_SECRET>)
-import { handle, db, eta, etaBy, isFixed, transitBrief, isNight, NIGHT_NOTE, finder, locate, kmapUrl, MODE_BY, push, fail, q, kstParts, kstAt, kstDate, kstHM, cascade, partsOf, departPlan, plannedMin, DEFAULT_BUFFER, DEFAULT_THRESHOLD } from './_lib.js';
+import { handle, db, eta, etaBy, isFixed, transitBrief, isNight, NIGHT_NOTE, finder, locate, kmapUrl, MODE_BY, push, fail, q, kstParts, kstAt, kstDate, kstHM, cascade, partsOf, departPlan, plannedMin, DEFAULT_BUFFER, DEFAULT_THRESHOLD, logEvent, dropDevice } from './_lib.js';
+import { askSurveys } from './_survey.js';
 
 const CHECK_EVERY = 9.5 * 60e3; // 10분 간격(실행이 몇 초 흔들려도 건너뛰지 않게 조금 짧게)
 const REPEAT_WATCH = 3600e3;    // 자주 가는 길: 평소 출발 시각의 1시간 전부터 확인(모든 경로 똑같이. routes.window_hours는 이제 쓰지 않음)
@@ -22,6 +25,15 @@ const CAR_FAR_MIN = 120;        // 자동차: 처음 예상이 이만큼(분) �
 const EARLY_MIN = 20;           // 자동차: 처음 예상보다 이만큼(분) 이상 늘면 출발 알림 전에 한 번만 미리 알림
 const EARLY_GAP = 20 * 60e3;    // 추천 출발까지 이보다 적게 남았으면 곧 출발 알림이 가므로 미리 알리지 않음
 const RENOTIFY_MIN = 5;         // 일정: 출발 알림 뒤 소요시간이 이만큼 더 늘면 다시 알림
+// 알림 발송 기록. kind: depart(출발) · delay(지연) · jam(자주 가는 길의 막힘), ok: 한 기기에라도 보냈는지
+const logAlert = (r, kind, ok, day) => r.user_id && logEvent(r.user_id, 'alert_sent', { id: r.id, kind, ok }, { day });
+// '자주 가는 길'을 확인한 날. 알림이 켜져 있을 때만, 경로마다 하루에 한 줄
+async function logWatch(r, day) {
+  try {
+    const had = await db(`events?user_id=eq.${r.user_id}&type=eq.route_check&data->>id=eq.${r.id}&created_at=eq.${encodeURIComponent(day + 'T00:00:00+09:00')}&select=id&limit=1`);
+    if (!had.length) await logEvent(r.user_id, 'route_check', { id: r.id }, { day });
+  } catch (e) { console.error('logWatch', r.id, e); }
+}
 const iso = ms => encodeURIComponent(new Date(ms).toISOString());
 
 /* '지금 약속' 예약을 일정과 같은 모양으로 바꿔서 같은 함수로 처리. 마지막으로 확인한 소요시간은 checks 대신 예약의 last_min에 저장 */
@@ -79,10 +91,11 @@ async function departAlerts(now, list, devs, bufferOf, lastMin, where) {
       let sent = 0;
       for (const d of devs.filter(k => k.user_id === x.user)) {
         try {
-          if (await push(d.push, payload) === 'gone') await db(`devices?id=eq.${q(d.id)}`, { method: 'PATCH', body: { push: null } });
+          if (await push(d.push, { ...payload, id: x.route, dev: d.id }) === 'gone') await dropDevice(d, kstDate(now));
           else sent++;
         } catch (e) { console.error('push', d.id, e); }
       }
+      await logAlert(x.r, 'depart', sent > 0, kstDate(now));
       out.push({ id: x.route, sent });
     } catch (e) {
       console.error('depart', x.route, e);
@@ -160,10 +173,11 @@ async function checkTransit(r, { now, today, routes, targets, buffer, lastMin, w
     const msg = transitMessage(r, { now, appt, opts: options, buffer, routes, again, lastMin, place: spot.to, name: titleOf(r, spot) });
     for (const d of to) {
       try {
-        if (await push(d.push, { ...msg, url: linkOf(r), tag: `depart-${r.id}`, map: kmapUrl(r, spot) }) === 'gone') await db(`devices?id=eq.${q(d.id)}`, { method: 'PATCH', body: { push: null } });
+        if (await push(d.push, { ...msg, url: linkOf(r), tag: `depart-${r.id}`, map: kmapUrl(r, spot), id: r.id, dev: d.id }) === 'gone') await dropDevice(d, kstDate(now));
         else alerted = true;
       } catch (e) { console.error('push', d.id, e); }
     }
+    await logAlert(r, first ? 'depart' : 'delay', alerted, today);
     if (alerted) {
       const body = { depart_alert_key: key, alerted_min: min };
       await db(rowOf(r), { method: 'PATCH', body });
@@ -221,10 +235,11 @@ async function checkCar(r, { now, today, routes, targets, buffer, lastMin, where
     const msg = carMessage(r, { now, appt, min, buffer, routes, kind, lastMin, place: spot.to, name: titleOf(r, spot) });
     for (const d of to) {
       try {
-        if (await push(d.push, { ...msg, url: linkOf(r), tag: `depart-${r.id}`, map: kmapUrl(r, spot) }) === 'gone') await db(`devices?id=eq.${q(d.id)}`, { method: 'PATCH', body: { push: null } });
+        if (await push(d.push, { ...msg, url: linkOf(r), tag: `depart-${r.id}`, map: kmapUrl(r, spot), id: r.id, dev: d.id }) === 'gone') await dropDevice(d, kstDate(now));
         else alerted = true;
       } catch (e) { console.error('push', d.id, e); }
     }
+    if (to.length) await logAlert(r, kind === 'first' ? 'depart' : 'delay', alerted, today);
     if (alerted) {
       const body = { alerted_min: min, ...(kind === 'early' ? {} : { depart_alert_key: key }) };
       await db(rowOf(r), { method: 'PATCH', body });
@@ -285,16 +300,18 @@ export default handle(async (req, res) => {
       const { sec } = await eta({ ...spot, vias, departAt: dep });
       const pred = Math.round(sec / 60), delta = pred - r.baseline_min;
       let alerted = false;
+      const to = targets(r);
 
       if (delta >= thresholdOf(r.user_id) && r.last_alert_date !== today) {
         const msg = repeatMessage(r, { now, dep, pred, delta });
-        for (const d of targets(r)) {
+        for (const d of to) {
           try {
             const ok = await push(d.push, { ...msg, url: `/?route=${r.id}#routine`, tag: r.id });
-            if (ok === 'gone') await db(`devices?id=eq.${q(d.id)}`, { method: 'PATCH', body: { push: null } });
+            if (ok === 'gone') await dropDevice(d, kstDate(now));
             else alerted = true;
           } catch (e) { console.error('push', d.id, e); }
         }
+        if (to.length) await logAlert(r, 'jam', alerted, today);
         if (alerted) {
           await db(`routes?id=eq.${r.id}`, { method: 'PATCH', body: { last_alert_date: today } });
           r.last_alert_date = today;
@@ -302,6 +319,7 @@ export default handle(async (req, res) => {
       }
 
       await db('checks', { method: 'POST', body: { route_id: r.id, depart_date: today, alerted } });
+      if (to.length && r.user_id) await logWatch(r, today);
       out.push({ id: r.id, kind: r.kind, alerted }); // 호출 기록이 DB에 남을 수 있어 소요시간은 넣지 않음
     } catch (e) {
       console.error(r.id, e);
@@ -314,5 +332,9 @@ export default handle(async (req, res) => {
   try { departs = await departAlerts(now, [...routes, ...rems], devs, bufferOf, lastMin, where); }
   catch (e) { console.error('departAlerts', e); departs = { error: e.message }; }
 
-  res.json({ date: today, time: kstHM(now), checked: out.length, results: out, departs, purged });
+  // ④ 설문 요청
+  let asked;
+  try { asked = await askSurveys(now, devs); } catch (e) { console.error('askSurveys', e); asked = { error: e.message }; }
+
+  res.json({ date: today, time: kstHM(now), checked: out.length, results: out, departs, purged, asked });
 });

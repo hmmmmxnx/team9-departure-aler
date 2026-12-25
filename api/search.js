@@ -19,6 +19,7 @@ export default handle(async (req, res) => {
 
   if (req.method === 'GET') {
     if (req.query.saved) return res.json({ places: await db(`places?${mine}&${COLS}&order=created_at`) });
+    req.quiet = !!req.query.id; // 화면이 저절로 하는 확인이라 실패해도 이용 기록에 남기지 않음
     if (req.query.id) return res.json(await locate(placeIn({ word: req.query.word, id: req.query.id })));
     const word = String(req.query.q || '').trim().slice(0, 60);
     if (word.length < 2) return res.json({ items: [] });
