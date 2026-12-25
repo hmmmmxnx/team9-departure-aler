@@ -8,12 +8,13 @@
 //    - 일정(도보·자전거): 소요시간이 변하지 않으므로 확인하지 않고 ①만 보냄
 //    - 자주 가는 길: 출발 1시간 전부터 확인하고, 평소보다 막히면(기준은 설정에서 고른 5·10·15·20분) 하루 한 번 알림
 //      평소 소요시간은 사용자가 직접 적은 값이고, 카카오가 계산한 소요시간은 저장하지 않음
+//    - 자동차는 추천 출발(자주 가는 길은 출발) 30분 전부터 '지금 출발하면 걸리는 시간'도 함께 물어 더 긴 쪽을 씀. 갑자기 난 사고를 놓치지 않게(_lib.js의 etaNear)
 // ③ 소요시간 지우기: 끝난(또는 삭제한) 일정의 소요시간과 약속 시각이 지난 '지금 약속' 예약을 바로 지움. 교통 확인 기록은 날짜가 바뀌면 모두 지움
 // ④ 설문 요청 알림: 저녁 8시대에 하루 한 번(_survey.js)
 // 알림을 보내거나 '자주 가는 길'을 확인하면 이용 기록(alert_sent, route_check)을 날짜만 남김
 // 장소의 좌표는 저장하지 않으므로 확인할 때마다 카카오에서 다시 찾아 씀(_lib.js의 finder)
 // 호출 예: GET /api/cron  (헤더 Authorization: Bearer <CRON_SECRET>)
-import { handle, db, eta, etaBy, isFixed, transitBrief, isNight, NIGHT_NOTE, finder, locate, kmapUrl, MODE_BY, push, fail, q, kstParts, kstAt, kstDate, kstHM, cascade, partsOf, departPlan, plannedMin, DEFAULT_BUFFER, DEFAULT_THRESHOLD, logEvent, dropDevice } from './_lib.js';
+import { handle, db, eta, etaNear, etaBy, isFixed, transitBrief, isNight, NIGHT_NOTE, finder, locate, kmapUrl, MODE_BY, push, fail, q, kstParts, kstAt, kstDate, kstHM, cascade, partsOf, departPlan, plannedMin, DEFAULT_BUFFER, DEFAULT_THRESHOLD, logEvent, dropDevice } from './_lib.js';
 import { askSurveys } from './_survey.js';
 
 const CHECK_EVERY = 9.5 * 60e3; // 10분 간격(실행이 몇 초 흔들려도 건너뛰지 않게 조금 짧게)
@@ -21,6 +22,7 @@ const REPEAT_WATCH = 3600e3;    // 자주 가는 길: 평소 출발 시각의 1�
 const TRANSIT_WATCH = 3600e3;   // 대중교통: 임시 추천 출발 시각의 1시간 전부터 확인
 const TRANSIT_SOON = 15 * 60e3; // 대중교통: 추천 출발까지 이만큼 남으면 출발 알림
 const CAR_SOON = 15 * 60e3;     // 자동차: 추천 출발까지 이만큼 남으면 출발 알림
+const LIVE_WITHIN = 30 * 60e3;  // 자동차: 추천 출발(자주 가는 길은 출발)까지 이만큼 남았을 때부터 실시간 소요시간도 함께 확인
 const CAR_FAR_MIN = 120;        // 자동차: 처음 예상이 이만큼(분) 이상인 먼 길은 2시간 전부터 확인(보통은 1시간 전)
 const EARLY_MIN = 20;           // 자동차: 처음 예상보다 이만큼(분) 이상 늘면 출발 알림 전에 한 번만 미리 알림
 const EARLY_GAP = 20 * 60e3;    // 추천 출발까지 이보다 적게 남았으면 곧 출발 알림이 가므로 미리 알리지 않음
@@ -224,7 +226,7 @@ async function checkCar(r, { now, today, routes, targets, buffer, lastMin, where
   const gap = !told && now >= soonAt && last < soonAt ? 30e3 : CHECK_EVERY;
   if (now - last < gap || !(await claimCheck(r, now, gap))) return null;
 
-  const spot = await where(r), { sec } = await eta({ ...spot, departAt: latest });
+  const spot = await where(r), { sec } = await (plan.from - now <= LIVE_WITHIN ? etaNear : eta)({ ...spot, departAt: latest });
   const min = Math.max(1, Math.round(sec / 60)), left = departPlan(appt - min * 60e3, buffer).from - now, to = targets(r);
   lastMin.set(r.id, min);
   const kind = told ? (r.alerted_min != null && min - r.alerted_min >= RENOTIFY_MIN ? 'again' : null)
@@ -297,7 +299,7 @@ export default handle(async (req, res) => {
       if (!(await claimCheck(r, now))) continue;
 
       const [spot, vias] = await Promise.all([where(r), Promise.all((r.vias || []).map(locate))]);
-      const { sec } = await eta({ ...spot, vias, departAt: dep });
+      const { sec } = await (dep - now <= LIVE_WITHIN ? etaNear : eta)({ ...spot, vias, departAt: dep });
       const pred = Math.round(sec / 60), delta = pred - r.baseline_min;
       let alerted = false;
       const to = targets(r);

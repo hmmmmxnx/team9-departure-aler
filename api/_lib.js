@@ -96,6 +96,15 @@ export async function eta({ ox, oy, dx, dy, departAt = null, vias = [] }) {
   return { sec: rt.summary.duration, meters: rt.summary.distance, future: !!future };
 }
 
+// 출발이 가까울 때 쓰는 자동차 소요시간. 미래 운행 정보는 방금 난 사고를 반영하는지 알 수 없어서, 지금 출발할 때의 실시간 소요시간도 함께 물어 더 긴 쪽을 씀
+// 한쪽이 실패하면 다른 쪽만 씀
+export async function etaNear(p) {
+  if (!(p.departAt - Date.now() > 2 * 60e3)) return eta(p); // 이때는 eta가 이미 실시간으로 물음
+  const got = await Promise.allSettled([eta(p), eta({ ...p, departAt: null })]), ok = got.filter(x => x.status === 'fulfilled').map(x => x.value);
+  if (!ok.length) throw got[0].reason;
+  return ok.reduce((a, b) => (b.sec > a.sec ? b : a));
+}
+
 /* ---------- 장소 ---------- */
 // 카카오 이용 정책: 검색으로 받은 장소 이름·주소·좌표는 DB에 저장할 수 없고, 장소 ID와 사용자가 직접 적은 글자만 저장할 수 있음
 // 그래서 장소는 아래 두 모양으로만 저장하고, 좌표가 필요할 때마다 저장한 검색어로 다시 검색해 ID가 같은 곳을 찾아 쓰고 버림
@@ -139,6 +148,8 @@ const routing = (kind, { ox, oy, dx, dy }) => kakao(`https://dapi.kakao.com/v2/r
 const NO_ROUTE = '지금 경로를 찾을 수 없습니다. 나중에 다시 해주세요.';
 const STATUS_ERRORS = {
   EQUAL_POINTS: '출발지와 도착지가 같아요', SAME_POINT: '출발지와 도착지가 같아요',
+  STARTNODES_NULL: '출발지 근처에 정류장이나 역이 없어요. 가까운 다른 장소로 고르거나 다른 이동 방식을 골라 주세요',
+  ENDNODES_NULL: '도착지 근처에 정류장이나 역이 없어요. 가까운 다른 장소로 고르거나 다른 이동 방식을 골라 주세요',
   START_LINK_NOT_FOUND: '출발지 근처에서 지나갈 수 있는 길을 찾지 못했어요. 가까운 다른 장소로 골라 주세요',
   END_LINK_NOT_FOUND: '도착지 근처에서 지나갈 수 있는 길을 찾지 못했어요. 가까운 다른 장소로 골라 주세요',
   TOO_FAR_AWAY: '이 방법으로 가기에는 너무 멀어요. 다른 이동 방식을 골라 주세요',
