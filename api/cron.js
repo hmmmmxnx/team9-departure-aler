@@ -41,8 +41,11 @@ function nextLate(r, routes, late, lastMin) {
 
 const departKey = r => `${r.date}-${r.arrive_time}`.replace(/\D/g, ''); // 일정 시각을 바꾸면 값이 달라져서 다시 알림
 
-// 알림의 카카오맵 버튼 주소. 장소를 바로 찾지 못해도 알림은 늦지 않게 버튼 없이 보냄
-const mapOf = (r, where) => Promise.race([where(r).then(p => kmapUrl(r, p)).catch(() => undefined), new Promise(ok => setTimeout(ok, 3000).unref())]);
+// 알림에 넣을 장소의 정식 이름과 카카오맵 버튼 주소. 장소를 바로 찾지 못해도 알림은 늦지 않게 저장된 이름으로, 버튼 없이 보냄
+const spotOf = (r, where) => Promise.race([where(r).catch(() => undefined), new Promise(ok => setTimeout(ok, 3000).unref())]);
+
+// 알림 제목에 쓸 이름. '지금 약속' 예약은 이름이 없어서 장소의 정식 이름을 씀
+const titleOf = (r, spot) => r.now ? `${spot.to} 약속` : r.name;
 
 // ① 출발 알림
 // 자동차·대중교통은 보통 ②에서 알림. 카카오 조회가 실패해 그때까지 못 보냈을 때만 여기서 마지막으로 확인한 소요시간으로 알림
@@ -71,7 +74,8 @@ async function departAlerts(now, list, devs, bufferOf, lastMin, where) {
       const when = now >= x.latest ? '지금 바로 출발하세요.'
         : now >= plan.to ? `지금 출발하는 걸 추천해요. 늦어도 ${kstHM(x.latest)}에는 출발하세요.`
         : `${kstHM(plan.from)}~${kstHM(plan.to)}에 출발하는 걸 추천해요. 늦어도 ${kstHM(x.latest)}에는 출발하세요.`;
-      const payload = { title: `곧 출발할 시간이에요 · ${x.name}`, body: `${when} (${kstHM(x.appt)} ${x.place}, ${x.by || '차로'} 약 ${x.min}분)${x.r.mode === 'transit' ? `\n가장 최근에 확인한 시간이에요. 눌러서 지금 경로를 확인해 주세요.${isNight(now, x.appt) ? `\n${NIGHT_NOTE}` : ''}` : !isFixed(x.r.mode) ? '\n지금 교통을 확인하지 못해서 마지막으로 계산한 시간으로 알려 드려요.' : ''}`, url: x.url, tag: `depart-${x.route}`, map: await mapOf(x.r, where) };
+      const spot = await spotOf(x.r, where);
+      const payload = { title: `곧 출발할 시간이에요 · ${spot ? titleOf(x.r, spot) : x.name}`, body: `${when} (${kstHM(x.appt)} ${spot ? spot.to : x.place}, ${x.by || '차로'} 약 ${x.min}분)${x.r.mode === 'transit' ? `\n가장 최근에 확인한 시간이에요. 눌러서 지금 경로를 확인해 주세요.${isNight(now, x.appt) ? `\n${NIGHT_NOTE}` : ''}` : !isFixed(x.r.mode) ? '\n지금 교통을 확인하지 못해서 마지막으로 계산한 시간으로 알려 드려요.' : ''}`, url: x.url, tag: `depart-${x.route}`, map: spot && kmapUrl(x.r, spot) };
       let sent = 0;
       for (const d of devs.filter(k => k.user_id === x.user)) {
         try {
@@ -113,13 +117,13 @@ const leaveText = (now, plan, latest) => now >= latest ? '지금 바로 출발' 
 const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 const BODY_MAX = 2600; // 웹 푸시는 약 4KB까지만 보낼 수 있어서, 경로가 많으면 뒤쪽 경로의 타는 곳 안내부터 뺌(앱을 열면 모두 보임)
 // opts: [최소 시간 경로, ...덜 힘든 경로들]
-function transitMessage(r, { now, appt, opts, buffer, routes, again, lastMin }) {
+function transitMessage(r, { now, appt, opts, buffer, routes, again, lastMin, place, name }) {
   const line = (o, label) => {
     const latest = appt - o.min * 60e3;
     return `${label} ${o.min}분(${o.transfers ? `환승 ${o.transfers}번` : '환승 없음'}·걷기 ${o.walkMin}분) ${leaveText(now, departPlan(latest, buffer), latest)}`;
   };
   const [fast, ...easy] = opts, latest = appt - fast.min * 60e3, late = Math.round((now - latest) / 60e3);
-  let tail = `${r.arrive_time} ${r.dest.name}`;
+  let tail = `${r.arrive_time} ${place}`;
   if (late > 0) {
     const next = nextLate(r, routes, late, lastMin);
     tail += ` · 지금 출발해도 약 ${late}분 늦을 수 있어요.${next ? ` '${next.title}'은 ${next.to}로 미루는 걸 추천해요.` : ''}`;
@@ -130,7 +134,7 @@ function transitMessage(r, { now, appt, opts, buffer, routes, again, lastMin }) 
   while (size() > BODY_MAX && lines.length > 1) lines.pop();
   opts.slice(0, lines.length).forEach((o, i) => { const b = cut(transitBrief(o), 160); if (b && size() + Buffer.byteLength(b) + 1 <= BODY_MAX) lines[i] += `\n${b}`; });
   return {
-    title: again ? `대중교통 시간이 ${fast.min - r.alerted_min}분 늘었어요 · ${r.name}` : `곧 출발할 시간이에요 · ${r.name}`,
+    title: again ? `대중교통 시간이 ${fast.min - r.alerted_min}분 늘었어요 · ${name}` : `곧 출발할 시간이에요 · ${name}`,
     body: [tail, ...lines].join('\n')
   };
 }
@@ -153,7 +157,7 @@ async function checkTransit(r, { now, today, routes, targets, buffer, lastMin, w
   const to = targets(r);
   let alerted = false;
   if ((first || again) && to.length) {
-    const msg = transitMessage(r, { now, appt, opts: options, buffer, routes, again, lastMin });
+    const msg = transitMessage(r, { now, appt, opts: options, buffer, routes, again, lastMin, place: spot.to, name: titleOf(r, spot) });
     for (const d of to) {
       try {
         if (await push(d.push, { ...msg, url: linkOf(r), tag: `depart-${r.id}`, map: kmapUrl(r, spot) }) === 'gone') await db(`devices?id=eq.${q(d.id)}`, { method: 'PATCH', body: { push: null } });
@@ -179,14 +183,14 @@ async function claimCheck(r, now, gap = CHECK_EVERY) {
 
 /* ---------- 자동차 일정 ---------- */
 // kind: first(출발 알림) · again(출발 알림 뒤 더 늘었을 때) · early(출발 알림 전에 크게 늘었을 때)
-function carMessage(r, { now, appt, min, buffer, routes, kind, lastMin }) {
+function carMessage(r, { now, appt, min, buffer, routes, kind, lastMin, place, name }) {
   const latest = appt - min * 60e3, plan = departPlan(latest, buffer), late = Math.round((now - latest) / 60e3), more = min - r.baseline_min;
-  const info = `(${r.arrive_time} ${r.dest.name}, 차로 약 ${min}분${more >= RENOTIFY_MIN ? ` · 처음 예상보다 ${more}분 늘었어요` : ''})`;
+  const info = `(${r.arrive_time} ${place}, 차로 약 ${min}분${more >= RENOTIFY_MIN ? ` · 처음 예상보다 ${more}분 늘었어요` : ''})`;
   if (kind === 'early') return {
-    title: `평소보다 일찍 나가야 할 것 같아요 · ${r.name}`,
+    title: `평소보다 일찍 나가야 할 것 같아요 · ${name}`,
     body: `지금 상황이면 ${kstHM(plan.from)}~${kstHM(plan.to)}에 출발하는 걸 추천해요. ${info}\n출발할 무렵 다시 확인해서 알려 드릴게요.`
   };
-  const title = kind === 'again' ? `차로 가는 시간이 ${min - r.alerted_min}분 늘었어요 · ${r.name}` : `곧 출발할 시간이에요 · ${r.name}`;
+  const title = kind === 'again' ? `차로 가는 시간이 ${min - r.alerted_min}분 늘었어요 · ${name}` : `곧 출발할 시간이에요 · ${name}`;
   if (late > 0) {
     const next = nextLate(r, routes, late, lastMin);
     return { title, body: `지금 바로 출발하세요. 지금 출발해도 약 ${late}분 늦을 수 있어요. ${info}${next ? ` '${next.title}'은 ${next.to}로 미루는 걸 추천해요.` : ''}` };
@@ -214,7 +218,7 @@ async function checkCar(r, { now, today, routes, targets, buffer, lastMin, where
     : r.alerted_min == null && min - r.baseline_min >= EARLY_MIN && left > EARLY_GAP ? 'early' : null; // 미리 알렸으면 alerted_min이 있음
   let alerted = false;
   if (kind) {
-    const msg = carMessage(r, { now, appt, min, buffer, routes, kind, lastMin });
+    const msg = carMessage(r, { now, appt, min, buffer, routes, kind, lastMin, place: spot.to, name: titleOf(r, spot) });
     for (const d of to) {
       try {
         if (await push(d.push, { ...msg, url: linkOf(r), tag: `depart-${r.id}`, map: kmapUrl(r, spot) }) === 'gone') await db(`devices?id=eq.${q(d.id)}`, { method: 'PATCH', body: { push: null } });

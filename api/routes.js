@@ -70,7 +70,7 @@ async function saveLinks(list) {
     await db(`routes?id=eq.${r.id}`, { method: 'PATCH', body });
     if (body.baseline_min) await db(`checks?route_id=eq.${r.id}`, { method: 'DELETE' }); // 예전 경로의 확인 기록
   }
-  return list.filter(x => x.body.baseline_min || x.body.from_prev === false).map(({ r, body }) => ({ name: r.name, origin: (body.origin || r.origin || {}).name || '', relinked: !!body.baseline_min }));
+  return list.filter(x => x.body.baseline_min || x.body.from_prev === false).map(({ r, body }) => ({ name: r.name, origin: body.origin || r.origin || null, relinked: !!body.baseline_min }));
 }
 // 고정 경로의 입력을 확인해서 저장할 내용(row)을 돌려줌. 카카오 예상과 많이 다르면 { confirm }. old: 수정하기 전의 경로(새로 등록하면 없음)
 async function repeatRow(b, uid, old) {

@@ -118,11 +118,13 @@ export async function locate(p) {
   }
   throw fail(422, `카카오에서 '${p.name}' 장소를 찾지 못했어요. 장소를 다시 골라 주세요`);
 }
+// 보여 줄 이름: 사용자가 이름을 따로 붙이지 않았으면(이름=검색어) 방금 찾은 정식 이름. 알림에만 쓰고 저장하지 말 것 (화면 app.js의 nameOf와 같은 규칙)
+const shown = (p, at) => (p && p.id && p.name === p.word && at.live) || (p ? p.name : '');
 // 같은 장소는 한 번만 찾음. 한 번의 요청 안에서만 쓰고 버림
 export function finder() {
   const seen = new Map();
   const find = p => { if (!p || !p.id) return locate(p); const k = p.id + p.word; if (!seen.has(k)) seen.set(k, locate(p)); return seen.get(k); };
-  return async r => { const [o, d] = await Promise.all([find(r.origin), find(r.dest)]); return { ox: o.x, oy: o.y, dx: d.x, dy: d.y }; };
+  return async r => { const [o, d] = await Promise.all([find(r.origin), find(r.dest)]); return { ox: o.x, oy: o.y, dx: d.x, dy: d.y, from: shown(r.origin, o), to: shown(r.dest, d) }; };
 }
 
 /* ---------- 대중교통·도보·자전거 (카카오맵 경로 조회) ---------- */
@@ -212,7 +214,7 @@ export function isNight(a, b) {
 const KMAP_BY = { car: 'car', transit: 'traffic', walk: 'walk', bike: 'bicycle' };
 export function kmapUrl(r, p) {
   const pt = (name, x, y, or) => `${encodeURIComponent([...String(name || '').replace(/[,/\\]+/g, ' ')].slice(0, 20).join('').trim() || or)},${y},${x}`;
-  return `https://map.kakao.com/link/by/${KMAP_BY[r.mode] || 'car'}/${pt(r.origin.name, p.ox, p.oy, '출발지')}/${pt(r.dest.name, p.dx, p.dy, '도착지')}`;
+  return `https://map.kakao.com/link/by/${KMAP_BY[r.mode] || 'car'}/${pt(p.from, p.ox, p.oy, '출발지')}/${pt(p.to, p.dx, p.dy, '도착지')}`;
 }
 
 /* ---------- Supabase (REST) ---------- */

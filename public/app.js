@@ -52,7 +52,7 @@ async function api(path, body, method, retry = true) {
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && sess && retry) { sess.expires_at = 0; return api(path, body, method, false); }
   if (r.status === 401 && sess) { logout(); }
-  if (!r.ok) throw new Error(j.error || `오류가 났어요 (${r.status})`);
+  if (!r.ok) throw Object.assign(new Error(j.error || `오류가 났어요 (${r.status})`), { status: r.status });
   return j;
 }
 const log = (type, data) => api('/api/log', { device, type, data }).catch(() => {});
@@ -230,17 +230,33 @@ document.addEventListener('click', e => {
 /* ---------- 장소 ---------- */
 // 카카오에서 받은 이름·좌표는 저장할 수 없어서, 사용자가 적은 글자와 장소 ID만 서버에 보냄(서버 _lib.js의 '장소'와 같은 모양)
 // 검색한 장소: { name, word, id }, 현재 위치: { name, x, y }. 화면에서는 방금 찾은 x·y와 실제 이름(live)을 붙여 쓰고, 앱을 닫으면 사라짐
-// name은 언제나 사용자가 적은 글자라서 메시지·캘린더·일정에는 name만 쓸 것
+// name은 언제나 사용자가 적은 글자. 화면·메시지·캘린더에는 nameOf로 정식 이름을 보여 주고, 서버에는 name만 보낼 것(메시지는 forDB로 바꿔서 보냄)
 const toSave = v => (v.id ? { name: v.name, word: v.word, id: v.id } : { name: v.name, x: v.x, y: v.y, gps: true }); // gps: 휴대폰으로 잰 위치라는 표시(서버는 저장하지 않고 확인만 함)
 const samePlace = (a, b) => (a.id || b.id ? a.id === b.id : Math.abs(a.x - b.x) < 5e-5 && Math.abs(a.y - b.y) < 5e-5); // 좌표는 약 5m
-const SPOTS = new Map(); // 이 화면을 켜 둔 동안만 기억(1시간)
+const SPOTS = new Map(); // 이 화면을 켜 둔 동안만 기억(1시간). val: 찾은 결과 { x, y, live }
+const GONE = new Map(); // 카카오에서 찾지 못한 장소. 10분 동안은 다시 묻지 않음
+const spotKey = v => v.id + v.word;
+const nameOf = v => { const s = v.id && v.name === v.word && SPOTS.get(spotKey(v)); return (v.id && v.name === v.word && (v.live || (s && s.val && s.val.live))) || v.name; };
+const isGone = v => !!v && !!v.id && GONE.has(spotKey(v));
+// 화면에 나온 장소의 정식 이름을 찾아서, 새로 알게 된 것이 있으면 다시 그림
+async function learnNames(list, draw) {
+  const know = v => isGone(v) || !!(SPOTS.get(spotKey(v)) || {}).val, need = list.filter(v => v && v.id && !know(v)); if (!need.length) return;
+  await Promise.allSettled(need.map(locate));
+  if (sess && need.some(know)) draw();
+}
+// 서버에 저장할 메시지: 정식 이름을 사용자가 적은 이름으로 바꿈. m.at: 메시지에 쓴 장소
+function forDB({ at: p, ...m }) {
+  const live = nameOf(p);
+  return { ...m, text: live === p.name ? m.text : m.text.split(live).join(p.name), vars: { ...m.vars, place: p.name } };
+}
 async function locate(v) {
   if (v.x != null) return v;
   if (!v.id) throw new Error('장소를 다시 골라 주세요.');
-  const key = v.id + v.word; let s = SPOTS.get(key);
+  const key = spotKey(v), gone = GONE.get(key); let s = SPOTS.get(key);
+  if (gone && Date.now() - gone.at < 600e3) throw gone.err;
   if (!s || Date.now() - s.at > 3600e3) {
-    s = { at: Date.now(), got: api(`/api/search?id=${encodeURIComponent(v.id)}&word=${encodeURIComponent(v.word)}`) }; SPOTS.set(key, s);
-    s.got.catch(() => { if (SPOTS.get(key) === s) SPOTS.delete(key); });
+    s = { at: Date.now(), val: s && s.val, got: api(`/api/search?id=${encodeURIComponent(v.id)}&word=${encodeURIComponent(v.word)}`) }; SPOTS.set(key, s);
+    s.got.then(r => { s.val = r; GONE.delete(key); }, err => { if (SPOTS.get(key) === s) SPOTS.delete(key); if (err.status === 422) GONE.set(key, { at: Date.now(), err }); });
   }
   return Object.assign(v, await s.got);
 }
@@ -301,7 +317,7 @@ function picker(root, { withGeo, placeholder, plain: bare }) {
     } catch (e) { html = `<li class="err">${esc(e.message)}</li>`; }
     if (my === seq) res.innerHTML = html;
   }
-  res.onclick = e => { const b = e.target.closest('button[data-i]'); if (b) { const p = items[+b.dataset.i]; inp.value = word; set({ name: word, word, id: p.id, x: p.x, y: p.y, live: p.name }); } };
+  res.onclick = e => { const b = e.target.closest('button[data-i]'); if (b) { const p = items[+b.dataset.i], got = { x: p.x, y: p.y, live: p.name }; SPOTS.set(p.id + word, { at: Date.now(), val: got, got: Promise.resolve(got) }); GONE.delete(p.id + word); inp.value = word; set({ name: word, word, id: p.id, x: p.x, y: p.y, live: p.name }); } };
   mine.addEventListener('mousedown', e => e.preventDefault()); // 누르는 동안 입력칸과 키보드가 닫히지 않게
   mine.onclick = e => { const b = e.target.closest('[data-p]'), p = b && PLACES.find(x => x.id === b.dataset.p); if (p) { inp.value = p.label; set({ name: p.label, ...p.place }); } };
   sel.onclick = e => { if (e.target.closest('.keep') && val) openPlace({ place: val }); };
@@ -366,7 +382,7 @@ $('#set-places').onclick = async e => {
 
 /* ---------- 카카오맵 길찾기 링크 ---------- */
 // 공식 링크 형식: /link/by/car/이름,위도,경도/이름,위도,경도 (y가 위도, x가 경도). 쉼표와 슬래시는 구분 기호라서 이름에서 뺌
-const kmapPt = (p, fallback) => `${encodeURIComponent(String(p.name || '').replace(/[,/\\]+/g, ' ').trim() || fallback)},${p.y},${p.x}`;
+const kmapPt = (p, fallback) => `${encodeURIComponent(String(nameOf(p) || '').replace(/[,/\\]+/g, ' ').trim() || fallback)},${p.y},${p.x}`;
 const KMAP_BY = { car: 'car', transit: 'traffic', walk: 'walk', bike: 'bicycle' };
 const kmapHref = (o, d, mode) => `https://map.kakao.com/link/by/${KMAP_BY[mode] || 'car'}/${kmapPt(o, '출발지')}/${kmapPt(d, '도착지')}`;
 const kmapBtn = (o, d, mode, label = '카카오맵에서 경로 보기') => `<a class="btn" role="link" tabindex="0" target="_blank" rel="noopener noreferrer" ${o.x != null && d.x != null ? `href="${esc(kmapHref(o, d, mode))}"` : `data-km="${esc(JSON.stringify([toSave(o), toSave(d), mode]))}"`}>${label}</a>`;
@@ -425,7 +441,7 @@ async function doAuth(action) {
 }
 $('#auth-form').addEventListener('submit', e => { e.preventDefault(); doAuth('login'); });
 $('#au-signup').onclick = () => { if (!$('#auth-form').reportValidity()) return; doAuth('signup'); };
-function logout() { sess = null; SPOTS.clear(); PLACES = []; PLACES_LOADED = false; showPlaces(); pushOn = null; TONES = []; CONTACTS = []; TONES_LOADED = false; Object.assign(A, { tone: null, pick: null, who: null }); Object.assign(AL, { buffer: 10, threshold: 10, reminders: [], loaded: false }); A.last = null; $('#a-out').classList.add('hide'); store.set('sess', null); route(); }
+function logout() { sess = null; SPOTS.clear(); GONE.clear(); PLACES = []; PLACES_LOADED = false; showPlaces(); pushOn = null; TONES = []; CONTACTS = []; TONES_LOADED = false; Object.assign(A, { tone: null, pick: null, who: null }); Object.assign(AL, { buffer: 10, threshold: 10, reminders: [], loaded: false }); A.last = null; $('#a-out').classList.add('hide'); store.set('sess', null); route(); }
 // 로그아웃 버튼을 누르면 이 기기의 알림도 멈춤(로그인이 만료돼 저절로 로그아웃된 때는 그대로). 다시 로그인하면 pushState가 다시 등록함
 $('#logout').onclick = async e => {
   const b = e.currentTarget; b.disabled = true; b.textContent = '로그아웃 중…';
@@ -540,7 +556,7 @@ async function checkA() {
     renderA();
   } catch (e) { out.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
-function vars() { const L = A.last; return { name: cleanName($('#a-name').value), place: L.dest.name, late: L.late, eta: ko(L.eta), dur: L.dur, appt: ko(L.appt) }; }
+function vars() { const L = A.last; return { name: cleanName($('#a-name').value), place: nameOf(L.dest), late: L.late, eta: ko(L.eta), dur: L.dur, appt: ko(L.appt) }; }
 const latestA = () => new Date(A.last.appt - A.last.dur * 60e3); // 늦어도 출발해야 하는 시각
 const minA = () => Math.max(1, A.last.dur);
 const sameAppt = () => AL.reminders.find(x => x.appt === +A.last.appt && x.appt > Date.now()); // 같은 시각의 예약은 하나만 둠
@@ -571,7 +587,7 @@ function reminderHTML() {
   if (p.alertAt <= Date.now()) return '<p class="muted" style="margin:12px 0 0">출발할 시간이 가까워서 알림은 따로 보내지 않아요. 지금 준비해 주세요.</p>';
   const note = [
     fixed ? '' : t <= Date.now() ? `추천 출발 시각이 얼마 남지 않아서, 누르면 1~2분 안에 알림이 와요. ${AGAIN}` : `출발 무렵 이동 시간을 다시 확인해서 알려 드려요. ${AGAIN}`,
-    other ? `같은 시각에 '${esc(other.dest.name)}'까지 ${by(other.mode)} 가는 알림이 예약돼 있어요. 누르면 이 알림으로 바뀌어요.` : ''
+    other ? `같은 시각에 '${esc(nameOf(other.dest))}'까지 ${by(other.mode)} 가는 알림이 예약돼 있어요. 누르면 이 알림으로 바뀌어요.` : ''
   ].filter(Boolean).join('<br>');
   return `<div class="row"><button type="button" class="pri" data-remind="on">${t <= Date.now() ? '' : ko(t) + (fixed ? '에 ' : '쯤 ')}출발 알림 받기</button></div>${note ? `<p class="muted" style="margin:8px 0 0">${note}</p>` : ''}`;
 }
@@ -604,8 +620,9 @@ function bookedText(r) {
 function renderBooked() {
   const day = r => { const d = new Date(r.appt + 9 * 3600e3).toISOString().slice(0, 10), t = kstToday(); return d === t ? '오늘' : d === addDays(t, 1) ? '내일' : shortDay(d); };
   $('#rd-list').innerHTML = (pushOn === false ? '<p class="err" style="margin:0 0 8px">이 기기의 알림이 꺼져 있어요. 설정(톱니바퀴)에서 켜야 이 기기로 알림이 와요.</p>' : '')
-    + (booked().map(r => `<div class="rm"><div><b>${esc(r.dest.name)}</b> · ${day(r)} ${ko(new Date(r.appt))} 약속<p class="muted">${MODES.find(m => m[0] === r.mode)[1]} · ${bookedText(r)}</p></div><button type="button" class="small" data-off="${r.id}" aria-label="${esc(r.dest.name)} 알림 취소">취소</button></div>`).join('')
+    + (booked().map(r => `<div class="rm"><div><b>${esc(nameOf(r.dest))}</b> · ${day(r)} ${ko(new Date(r.appt))} 약속<p class="muted">${MODES.find(m => m[0] === r.mode)[1]} · ${bookedText(r)}</p></div><button type="button" class="small" data-off="${r.id}" aria-label="${esc(nameOf(r.dest))} 알림 취소">취소</button></div>`).join('')
     || (AL.loaded ? '<p class="muted" style="margin:0">예약한 알림이 없어요.</p>' : '<p class="muted" style="margin:0">불러오는 중…</p>'));
+  learnNames(booked().map(r => r.dest), () => { if (rdDlg.open && !rdDlg.querySelector('[data-sure]')) renderBooked(); });
 }
 // 서버가 그사이 알림을 보냈을 수 있어서 열 때마다, 열어 둔 동안은 1분마다 다시 받음. 취소를 누르는 중이면 그대로 둠
 async function loadBooked() {
@@ -651,7 +668,7 @@ function renderA() {
   } else {
     h += `<div class="box">${departHTML(leave, ko)}${reminderHTML()}</div>`;
   }
-  const ev = calEvent({ name: `${contact || v.place} 약속`, appt: L.appt, leave, arrive: L.late > 0 ? L.eta : L.appt, from: L.origin.name, place: v.place, dur: L.dur, mode: L.mode });
+  const ev = calEvent({ name: `${contact || v.place} 약속`, appt: L.appt, leave, arrive: L.late > 0 ? L.eta : L.appt, from: nameOf(L.origin), place: v.place, dur: L.dur, mode: L.mode });
   h += `<div class="box"><b>약속을 캘린더에 추가</b><div class="row">${gcalBtn('a', ev)}${icsBtn('a', [ev], '다른 캘린더(.ics)')}</div></div>`;
   h += '<button class="ghost full" id="a-again">다시 확인</button>';
   $('#a-out').innerHTML = h;
@@ -664,20 +681,20 @@ function renderA() {
     const label = $('#a-tlabel').value.trim(); if (!label) { toast('말투 이름을 적어 주세요'); return; }
     if (!ta.value.trim()) { toast('메시지를 먼저 적어 주세요'); ta.focus(); return; }
     const text = ta.value;
-    try { const r = await api('/api/tones', { action: 'save', label, text, vars: vars() }); await reloadTones(); A.who = cleanName($('#a-name').value); A.tone = A.pick = 't:' + r.tone.id; keepText(text); toast(`'${label}' 말투를 저장했어요`); } catch (e) { toast(e.message); }
+    try { const r = await api('/api/tones', { action: 'save', label, ...forDB({ at: A.last.dest, text, vars: vars() }) }); await reloadTones(); A.who = cleanName($('#a-name').value); A.tone = A.pick = 't:' + r.tone.id; keepText(text); toast(`'${label}' 말투를 저장했어요`); } catch (e) { toast(e.message); }
   };
 }
 $('#a-out').addEventListener('click', e => {
   const b = e.target.closest('[data-send][data-for="late"]'); if (!b) return;
   if (!$('#a-text').value.trim()) { e.preventDefault(); toast('메시지를 먼저 적어 주세요'); $('#a-text').focus(); return; }
   if (b.dataset.send !== 'sms') e.preventDefault();
-  const m = { contact: cleanName($('#a-name').value), tone: A.tone, text: $('#a-text').value, edited: A.edited, vars: vars() };
+  const m = { contact: cleanName($('#a-name').value), tone: A.tone, text: $('#a-text').value, edited: A.edited, vars: vars(), at: A.last.dest };
   doSend(b, m.text, async via => {
     log('send', { via, tone: m.tone, edited: m.edited, late: m.vars.late });
     await loadTones();
     if (m.contact && TONES_LOADED && !contactOf(m.contact) && A.asked !== m.contact) { A.asked = m.contact; askContact(m, showRemembered); }
     try {
-      const r = await api('/api/tones', { action: 'sent', ...m, via });
+      const r = await api('/api/tones', { action: 'sent', ...forDB(m), via });
       if (r.saved) await showRemembered(m);
       if (r.remembered) toast(`'${r.remembered}'를 기억했어요`);
     } catch (err) {}
@@ -703,7 +720,7 @@ $('#ct-no').onclick = () => ctDlg.close();
 $('#ct-yes').onclick = async () => {
   const m = ctMsg, done = ctDone; $('#ct-yes').disabled = true; $('#ct-msg').textContent = '';
   try {
-    await api('/api/tones', { action: 'contact', ...m });
+    await api('/api/tones', { action: 'contact', ...forDB(m) });
     ctDlg.close(); toast(`'${m.contact}' 이름과 말투를 저장했어요`);
     await done(m);
   } catch (err) { $('#ct-msg').textContent = err.message; }
@@ -1005,7 +1022,7 @@ function renderTable() {
   const body = items.map(x => {
     const s = hm(new Date(x.start)), time = x.open ? `${s}~ (끝나는 시각 없음, 1시간으로 표시)` : `${s}~${endText(s, hm(new Date(x.end)))}`, mh = x.y - x.y0;
     return (x.min == null ? '' : block(x, 'mv' + (mh < 30 ? ' one' : ''), x.y0, mh, x.go, x.start, `<b style="font-size:inherit">${hm(new Date(x.go))} 출발</b> · ${by(x.r.mode)} 약 ${x.min}분`, `--c:${x.color}`))
-      + block(x, x.h < 40 ? 'one' : '', x.y, x.h, x.start, x.end, `<b>${esc(x.r.name)}</b>${x.h < 40 ? ' ' : '<br>'}${time}${x.h < 40 ? '' : `<br>${esc(x.r.dest.name)}`}`, `background:${x.color}`);
+      + block(x, x.h < 40 ? 'one' : '', x.y, x.h, x.start, x.end, `<b>${esc(x.r.name)}</b>${x.h < 40 ? ' ' : '<br>'}${time}${x.h < 40 ? '' : `<br>${esc(nameOf(x.r.dest))}`}`, `background:${x.color}`);
   }).join('');
   let grid = ''; for (let i = 0; i <= hours; i++) grid += `<div class="tt-h" style="top:${px(i * H)}px"><span>${hm(new Date(t0 + i * H))}</span></div>`;
   const showNow = now >= t0 && now <= t0 + hours * H;
@@ -1043,7 +1060,7 @@ function renderPlan() {
   if (!list.length) { $('#p-list').innerHTML = head + '<p class="muted">이날은 아직 일정이 없어요. \'+ 일정 추가\'를 눌러 추가해 주세요.</p>'; return; }
   $('#p-list').innerHTML = head + list.map((r, i) => {
     if (r.baseline_min == null) return `<div class="route" id="s-${r.id}">${cardHead(r, DEL(r.id))}
-      <p class="muted" style="margin:0 0 6px">${esc(r.dest.name)}${r.contact_name ? ' · ' + esc(r.contact_name) : ''} · 끝난 일정이에요</p>${r.date === S.today && list[i + 1] && list[i + 1].from_prev && !endedOf(list[i + 1]) ? `<div class="row"><button data-delay="${r.id}">늦게 끝났어요</button></div>` : ''}</div>`;
+      <p class="muted" style="margin:0 0 6px">${esc(nameOf(r.dest))}${r.contact_name ? ' · ' + esc(r.contact_name) : ''} · 끝난 일정이에요</p>${r.date === S.today && list[i + 1] && list[i + 1].from_prev && !endedOf(list[i + 1]) ? `<div class="row"><button data-delay="${r.id}">늦게 끝났어요</button></div>` : ''}</div>`;
     const prev = list[i - 1], cur = currentMin(r);
     let warn = '';
     if (r.from_prev && prev) {
@@ -1051,22 +1068,28 @@ function renderPlan() {
       if (gap > 0) warn = `<p class="err" style="margin:4px 0">앞 일정이 끝나고 바로 가도 약 ${gap}분 늦어요${prev.end_time ? '' : ' (앞 일정 1시간 가정)'}. 시간을 조정해 보세요.</p>`;
     }
     const arrive = at(r.date, r.arrive_time), leave = new Date(arrive - cur * 60e3);
-    const ev = calEvent({ id: r.id, name: r.name, appt: arrive, end: endAt(r), leave, arrive, from: r.origin.name, place: r.dest.name, dur: cur, mode: r.mode });
+    const ev = calEvent({ id: r.id, name: r.name, appt: arrive, end: endAt(r), leave, arrive, from: nameOf(r.origin), place: nameOf(r.dest), dur: cur, mode: r.mode });
     evs.push(ev);
     return `<div class="route" id="s-${r.id}">${cardHead(r, `<button type="button" data-edit="${r.id}">수정</button>${gcalBtn('s' + r.id, ev)}${DEL(r.id)}`)}
-      <p class="muted" style="margin:0 0 6px">${esc(r.origin.name)}${r.from_prev ? ' (앞 일정 장소)' : ''} → ${esc(r.dest.name)}${r.contact_name ? ' · ' + esc(r.contact_name) : ''}</p>
-      ${r.lost ? LOST : `${departLine(leave, arrive)}
+      <p class="muted" style="margin:0 0 6px">${esc(nameOf(r.origin))}${r.from_prev ? ' (앞 일정 장소)' : ''} → ${esc(nameOf(r.dest))}${r.contact_name ? ' · ' + esc(r.contact_name) : ''}</p>
+      ${goneHTML([r.origin, r.dest], '최신 이동 시간을 확인할 수 없어요')}${r.lost ? LOST : `${departLine(leave, arrive)}
       <p class="muted" style="margin:2px 0 6px">${moveText(r, cur, leave)}</p>`}
       ${nightHTML(r.mode, [departPlan(leave).from, arrive])}${warn}${r.mode === 'transit' ? '' : bars(r)}
       <div class="row">${r.date === S.today ? `<button data-delay="${r.id}">늦을 것 같아요</button>` : ''}${r.lost ? '' : kmapBtn(r.origin, r.dest, r.mode, '경로 보기')}</div></div>`;
   }).join('') + (!evs.length ? '' : `<div class="quiet">${icsBtn('all', evs, `이날 일정을 모두 캘린더에 추가 (${evs.length}개)`)}<p class="muted">캘린더 파일(.ics)이 저장돼요. 파일을 열면 일정이 한꺼번에 추가돼요.</p></div>${KDIFF}`);
   fillMaps($('#p-list'));
+  learnNames(list.flatMap(r => r.baseline_min == null ? [r.dest] : [r.origin, r.dest]), () => { if (!typing() && !openedMenu()) renderPlan(); });
+}
+// 카카오에서 장소를 찾지 못했을 때의 안내. why: 그래서 안 되는 일
+function goneHTML(list, why) {
+  const p = list.find(isGone);
+  return p ? `<p class="err" style="margin:4px 0 6px">'${esc(p.name)}' 장소를 카카오에서 찾지 못해서 ${why}. ⋯ 버튼의 '수정'에서 장소를 다시 골라 주세요.</p>` : '';
 }
 // 방금 저장한 일정의 출발 시각이 이미 지났으면 알려 줄 문구
 const lateNow = r => { const appt = at(r.date, r.arrive_time); return r.baseline_min == null ? '' : lateText(new Date(appt - r.baseline_min * 60e3), appt); };
 /* 일정 수정 창 */
 // 추가·수정·삭제 때문에 함께 바뀐 뒤 일정을 알려 주는 문구
-const changedText = list => (list || []).map(c => c.relinked ? `'${c.name}'도 ${c.origin}에서 출발하는 것으로 다시 계산했어요.` : `'${c.name}'의 출발지는 그대로 뒀어요(${c.origin}).`).join(' ');
+const changedText = list => (list || []).map(c => c.relinked ? `'${c.name}'도 ${nameOf(c.origin || {})}에서 출발하는 것으로 다시 계산했어요.` : `'${c.name}'의 출발지는 그대로 뒀어요(${nameOf(c.origin || {})}).`).join(' ');
 const edDlg = $('#ed'), E = { id: null, mode: 'car' };
 const eDest = picker($('#e-dest'), { placeholder: '예: 회사, 식당 이름' });
 const eOrigin = picker($('#e-origin'), { withGeo: true, placeholder: '예: 집, 현재 위치' });
@@ -1138,12 +1161,13 @@ function setKind(kind, fromOrigin) {
   dChips();
   if (kind === 'arrive') checkD(fromOrigin); else renderD();
 }
+const dSub = () => { const r = D.r; $('#d-sub').textContent = `${r.arrive_time}${r.end_time ? '~' + endText(r.arrive_time, r.end_time) : ''} · ${nameOf(r.dest)}${r.contact_name ? ' · ' + r.contact_name : ''}`; };
 // fromOrigin: 현재 위치를 묻지 않고 일정의 출발지에서 계산(알림을 눌러 열었을 때)
 function openDelay(r, fromOrigin) {
   const list = dayList(r.date);
   Object.assign(D, { r, list, mins: new Map(list.map(x => [x.id, currentMin(x)])), res: null, err: '', moved: {}, end: r.end_time || null, logged: null, tone: null, tpick: null, who: null, draft: '', asked: null });
   $('#d-title').textContent = r.name;
-  $('#d-sub').textContent = `${r.arrive_time}${r.end_time ? '~' + endText(r.arrive_time, r.end_time) : ''} · ${r.dest.name}${r.contact_name ? ' · ' + r.contact_name : ''}`;
+  dSub();
   $('#d-name').value = r.contact_name || ''; $('#d-min').value = '';
   ldDlg.showModal(); ldDlg.scrollTop = 0;
   // 약속 시각이 지났으면 이미 만나는 중일 때가 많아서 '늦게 끝나요'부터 보여 줌
@@ -1163,7 +1187,7 @@ async function checkD(fromOrigin) {
   } catch (err) { if (seq !== D.seq) return; D.err = err.message; }
   renderD();
 }
-function renderD() { renderDOut(); renderDMsg(); renderDNext(); }
+function renderD() { dSub(); renderDOut(); renderDMsg(); renderDNext(); }
 // '늦게 끝나요': 이 일정의 끝나는 시각도 바꿔서 시간표와 뒤 일정 경고가 실제와 맞게 함. 창을 열 때의 시각(없으면 1시간으로 계산)에 늦는 시간을 더함
 function endHTML() {
   const late = dMin(), r = D.r; if (D.kind !== 'end' || !(late > 0)) return '';
@@ -1179,7 +1203,7 @@ function renderDOut() {
   if (D.err) { out.innerHTML = `<p class="err">${esc(D.err)}</p><p class="muted">위에서 늦는 시간을 직접 골라도 돼요.</p>`; return; }
   const x = D.res; if (!x) { out.innerHTML = `<p class="muted">${D.wait}</p>`; return; }
   out.innerHTML = `<div class="big ${x.late > 0 ? 'late' : 'good'}" style="font-size:30px;margin-top:14px">${x.late > 0 ? `약 ${x.late}분 늦어요` : x.late === 0 ? '딱 맞게 도착해요' : `${-x.late}분 여유 있어요`}</div>
-    <p class="muted" style="margin:0">${esc(x.o.name)}에서 지금 출발하면 ${ko(x.eta)} 도착 · ${by(r.mode)} ${x.dur}분<br>${r.mode === 'transit' ? '<span class="tiny">카카오 최소 시간 경로 기준</span>' : KROUTE}</p>
+    <p class="muted" style="margin:0">${esc(nameOf(x.o))}에서 지금 출발하면 ${ko(x.eta)} 도착 · ${by(r.mode)} ${x.dur}분<br>${r.mode === 'transit' ? '<span class="tiny">카카오 최소 시간 경로 기준</span>' : KROUTE}</p>
     ${nightHTML(r.mode, [x.now, x.eta])}${optionsHTML(x.options)}
     <div class="row">${kmapBtn(x.o, r.dest, r.mode)}</div>
     ${x.late > 0 ? '' : '<p class="muted" style="margin:10px 0 0">다른 이유로 늦을 것 같으면 위에서 늦는 시간을 골라 주세요.</p>'}`;
@@ -1188,7 +1212,7 @@ function renderDOut() {
 const dName = () => cleanName($('#d-name').value);
 function dVars() {
   const r = D.r, late = dMin(), appt = at(r.date, r.arrive_time), auto = D.pick === 'auto';
-  return { name: dName(), place: r.dest.name, late, eta: ko(auto ? D.res.eta : new Date(+appt + late * 60e3)), dur: auto ? D.res.dur : currentMin(r), appt: ko(appt) };
+  return { name: dName(), place: nameOf(r.dest), late, eta: ko(auto ? D.res.eta : new Date(+appt + late * 60e3)), dur: auto ? D.res.dur : currentMin(r), appt: ko(appt) };
 }
 function renderDMsg() {
   const show = D.kind === 'arrive' && dMin() > 0; $('#d-msg').classList.toggle('hide', !show); if (!show) return;
@@ -1239,13 +1263,13 @@ async function rememberedD(m) {
 function sendLate(b, e) {
   const text = $('#d-text').value;
   if (!text.trim()) { e.preventDefault(); toast('메시지를 먼저 적어 주세요'); $('#d-text').focus(); return; }
-  const m = { contact: dName(), tone: D.tone, text, edited: D.edited, vars: dVars() };
+  const m = { contact: dName(), tone: D.tone, text, edited: D.edited, vars: dVars(), at: D.r.dest };
   doSend(b, text, async via => {
     log('send', { via, tone: m.tone, edited: m.edited, late: m.vars.late, plan: true });
     await loadTones();
     if (m.contact && TONES_LOADED && !contactOf(m.contact) && D.asked !== m.contact) { D.asked = m.contact; askContact(m, rememberedD); }
     try {
-      const r = await api('/api/tones', { action: 'sent', ...m, via });
+      const r = await api('/api/tones', { action: 'sent', ...forDB(m), via });
       if (r.saved) await rememberedD(m);
       if (r.remembered) toast(`'${r.remembered}'를 기억했어요`);
     } catch (err) {}
@@ -1368,12 +1392,14 @@ function renderRoutine() {
   const list = $('#b-list');
   if (!routes.length) { list.innerHTML = '<p class="muted">아직 등록한 경로가 없어요. \'+ 경로 등록\'을 눌러 등록해 주세요.</p>'; return; }
   list.innerHTML = routes.map(r => `<div class="route" id="s-${r.id}"><div class="head"><div><b>${esc(r.name)}</b> <span class="muted">${dayText(r.days)} · ${esc(r.depart_time)} 출발</span></div>${menuHTML(r.id, r.name, `<button type="button" data-redit="${r.id}">수정</button>${DEL(r.id)}`)}</div>
-      <p class="muted" style="margin:0 0 6px">${[r.origin.name, ...(r.vias || []).map(v => v.name), r.dest.name].map(esc).join(' → ')}</p>
+      <p class="muted" style="margin:0 0 6px">${[r.origin, ...(r.vias || []), r.dest].map(v => esc(nameOf(v))).join(' → ')}</p>
+      ${goneHTML([r.origin, ...(r.vias || []), r.dest], '막힘 알림을 보낼 수 없어요')}
       ${r.baseline_min == null ? '<p class="err" style="margin:0 0 6px">평소 몇 분 걸리는지 직접 넣는 방식으로 바뀌었어요. 아래에 넣어야 막힘 알림이 다시 와요.</p>' : `<p style="margin:0 0 6px;font-size:15px">평소 ${r.baseline_min}분 · 출발 1시간 전부터 10분마다 확인 · 평소보다 ${AL.threshold}분 이상 막히면 알림</p>
       <p class="muted" style="margin:6px 0 0">${checkedText(r)}</p>`}
       ${r.baseline_min == null
         ? `<div class="mins" id="us-${r.id}" style="margin-top:8px"><input type="number" inputmode="numeric" min="1" max="600" step="1" placeholder="예: 35" aria-label="평소 소요시간(분)"><span>분</span><button class="pri" data-usave="${r.id}">저장</button></div>`
         : r.lost ? LOST : `<div class="row"><button data-late="${r.id}">늦으면 메시지 보내기</button></div>`}</div>`).join('');
+  if (location.hash === '#routine') learnNames(routes.flatMap(r => [r.origin, ...(r.vias || []), r.dest]), () => { if (!typing() && !openedMenu()) renderRoutine(); });
 }
 $('#b-list').onclick = async e => {
   const late = e.target.closest('[data-late]'), del = e.target.closest('[data-del]');
