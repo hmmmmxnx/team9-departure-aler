@@ -33,6 +33,8 @@ nav a[aria-current=page]{background:var(--bg);color:var(--ink)}
 main{padding:16px 0 48px}
 .card{background:var(--card);border-radius:18px;padding:18px;margin-bottom:14px}
 .card h2{font-size:20px;margin-bottom:4px}
+.only{display:inline-block;margin-left:4px;padding:4px 8px;border-radius:8px;background:var(--ink);color:var(--card);font-size:13px;font-weight:600;vertical-align:middle}
+.go{color:var(--ink);font-weight:600;text-underline-offset:3px}
 label{display:block;font-weight:600;font-size:15px;margin:16px 0 6px}
 .muted{color:var(--mute);font-size:14px}
 .err{color:var(--acc);font-size:14px}
@@ -175,8 +177,9 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
 <!-- B: 자주 가는 길 -->
 <section id="v-routine" class="hide">
   <div class="card">
-    <h2>내 경로</h2>
-    <p class="muted">출근길처럼 자주 다니는 길을 등록하면, 출발 1시간 전부터 확인해서 평소보다 막히면 알려 드려요.</p>
+    <h2>내 경로 <span class="only">자동차 전용</span></h2>
+    <p class="muted" style="word-break:keep-all"><b>차로</b> 자주 다니는 길을 등록하면, 출발 1시간 전부터 도로 교통을 확인해서 평소보다 막히면 알려 드려요.</p>
+    <p class="muted">대중교통으로 가신다면 <a href="#plan" class="go">'일정'에 등록해 주세요</a>.</p>
     <p style="margin:8px 0 8px" id="b-th-t"><b>평소보다 몇 분 이상 막히면 알려 드릴까요?</b></p>
     <div class="chips" id="b-th" role="group" aria-labelledby="b-th-t"></div>
     <p id="b-th-msg" class="muted" aria-live="polite" style="margin:8px 0 12px">모든 경로에 똑같이 적용돼요.</p>
@@ -240,7 +243,7 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
 </form></dialog>
 <!-- 자주 가는 길 등록·수정 -->
 <dialog id="bd" aria-labelledby="bd-title"><form class="set" id="b-form" novalidate>
-  <h2 id="bd-title" tabindex="-1" autofocus style="outline:none">경로 등록</h2>
+  <h2 id="bd-title" tabindex="-1" autofocus style="outline:none">자동차 경로 등록</h2>
   <label for="b-name">이름</label><input type="text" id="b-name" placeholder="예: 출근" maxlength="30">
   <label>출발지</label><div id="b-origin"></div>
   <label>도착지</label><div id="b-dest"></div>
