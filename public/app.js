@@ -444,19 +444,19 @@ async function doAuth(action) {
   const msg = $('#au-msg'), email = $('#au-email').value.trim(), password = $('#au-pw').value;
   msg.className = 'muted'; msg.textContent = action === 'signup' ? '가입하는 중…' : '로그인하는 중…';
   try {
-    const r = await raw('/api/auth', { action, email, password });
+    const r = await raw('/api/auth', { action, email, password, ...(action === 'signup' ? { consent: true } : {}) });
     if (r.confirm) { msg.textContent = '가입 확인 메일을 보냈어요. 메일의 링크를 누른 뒤 로그인해 주세요.'; return; }
     sess = r; store.set('sess', sess); msg.textContent = '';
     await api('/api/routes', { action: 'claim', device }, 'PUT').catch(() => {});
     log(action, action === 'signup' ? { os: OS, app: isApp() } : {});
     TONES_LOADED = false; loadTones();
     route(); pushState(); // 알림을 켜 둔 채 로그아웃했던 기기면 다시 받게 함
-    loadAlerts();
+    firstGuide();
     appOpened();
   } catch (e) { msg.className = 'err'; msg.textContent = e.message; }
 }
 $('#auth-form').addEventListener('submit', e => { e.preventDefault(); doAuth('login'); });
-$('#au-signup').onclick = () => { if (!$('#auth-form').reportValidity()) return; doAuth('signup'); };
+$('#au-signup').onclick = () => { if (!$('#auth-form').reportValidity()) return; askConsent(false); };
 function logout() { sess = null; SPOTS.clear(); GONE.clear(); PLACES = []; PLACES_LOADED = false; showPlaces(); pushOn = null; TONES = []; CONTACTS = []; TONES_LOADED = false; Object.assign(A, { tone: null, pick: null, who: null }); Object.assign(AL, { buffer: 10, threshold: 10, reminders: [], loaded: false }); A.last = null; $('#a-out').classList.add('hide'); store.set('sess', null); route(); }
 // 로그아웃 버튼을 누르면 이 기기의 알림도 멈춤(로그인이 만료돼 저절로 로그아웃된 때는 그대로). 다시 로그인하면 pushState가 다시 등록함
 $('#logout').onclick = async e => {
@@ -1579,6 +1579,116 @@ document.addEventListener('visibilitychange', () => {
   busy = false; setTimeout(appOpened, 1500); // 알림을 눌러 돌아온 때는 그사이 화면이 새로 열림
 });
 
+/* ---------- 가입 동의 · 처음 안내 · 도움말 · 계정 삭제 ---------- */
+const csDlg = $('#cs'), gdDlg = $('#gd'), hpDlg = $('#hp'), acDlg = $('#ac');
+// 동의 기록이 없는 계정(동의를 받기 전에 가입했거나 가입 확인 메일을 쓴 경우)은 로그인한 뒤에 물어봄. 동의하지 않으면 로그아웃
+let csLater = false;
+function askConsent(later) {
+  csLater = later; $('#cs-yes').textContent = later ? '동의하고 계속하기' : '동의하고 가입';
+  $('#cs-title').textContent = later ? '계속하기 전에 확인해 주세요' : '가입 전에 확인해 주세요';
+  $('#cs-out').textContent = later ? '동의하지 않으면 로그아웃돼요.' : '동의하지 않아도 되지만, 그러면 가입할 수 없어요.';
+  csDlg.showModal(); csDlg.scrollTop = 0;
+}
+$('#cs-no').onclick = () => csDlg.close();
+$('#cs-yes').onclick = async e => {
+  if (!csLater) { csDlg.close(); return doAuth('signup'); }
+  const b = e.currentTarget; b.disabled = true;
+  try { await api('/api/alerts', { consent: true }, 'PUT'); AL.consent = true; csDlg.close(); firstGuide(); } catch (err) { toast(err.message); }
+  b.disabled = false;
+};
+csDlg.addEventListener('close', () => { if (csLater && sess && !AL.consent) $('#logout').click(); });
+
+const G = { list: [], i: 0, os: isIOS ? 'ios' : 'android', msg: '' };
+const INSTALL = {
+  android: ['<b>크롬(Chrome)</b>으로 이 주소를 열어요', '오른쪽 위 <b>점 세 개(⋮)</b>를 눌러요', '<b>설치 및 바로가기 만들기</b>를 누르고 <b>설치</b>를 골라요'],
+  ios: ['<b>사파리(Safari)</b>로 이 주소를 열어요', '<b>공유 버튼</b>(네모에서 위로 나가는 화살표)을 눌러요. 안 보이면 <b>점 세 개(···)</b>를 먼저 눌러요', "<b>홈 화면에 추가</b>를 누르고, '웹 앱으로 열기'가 켜져 있는지 확인한 뒤 <b>추가</b>를 눌러요", '홈 화면의 <b>출발 알림</b>을 열고 다시 로그인해요']
+};
+const installHTML = os => `<ol class="steps">${INSTALL[os].map(x => `<li>${x}</li>`).join('')}</ol>`;
+const PAGES = {
+  team: () => `<div class="team">고려대학교 의과대학 PULSE Team 09</div><h2>안녕하세요!<br>'출발 알림'을 만든<br>Team 09예요</h2>
+    <p>PULSE는 AI 서비스 개발학교예요. 저희는 AI Agent를 활용해 실생활의 불편을 해결하는 비영리 프로젝트를 하고 있어요.</p>
+    <p>바쁘게 오가는 하루 속에서 여러분의 소중한 시간을 지켜 드리고 싶어요. 이용해 주셔서 진심으로 감사합니다.</p>`,
+  what: () => `<h2>언제 출발할지,<br>대신 확인해 드려요</h2><p>지도 앱에서 시간을 바꿔 가며 찾아보지 않아도 돼요. 약속만 넣으면 출발할 때를 알려 드려요.</p>
+    <div class="push-ex"><img src="/icon-192.png" alt=""><div><b>오후 7:00 저녁 약속</b><span>오후 6:10~6:15에 출발하는 걸 추천해요</span></div></div><p class="tiny">알림 예시예요.</p>`,
+  tabs: () => `<h2>상황에 맞는 탭을 고르세요</h2><ul class="tabs3"><li><b>지금 약속</b><span>오늘 곧 있을 약속을 바로 계산해요</span></li><li><b>일정</b><span>약속을 미리 넣어 두면 출발할 때 알려 드려요</span></li><li><b>자주 가는 길</b><span>출근길처럼 늘 가는 길이 평소보다 막히면 알려 드려요</span></li></ul>`,
+  late: () => `<h2>늦을 것 같을 때도<br>도와드려요</h2><p>'일정'에서 <b>늦을 것 같아요</b>를 누르세요.</p><ul class="tabs3"><li><b>상대에게 알리기</b><span>보낼 메시지를 바로 만들어 드려요</span></li><li><b>뒤 일정 미루기</b><span>다음 약속을 몇 시로 미루면 좋을지 계산해 드려요</span></li></ul>`,
+  install: () => `<h2>휴대폰에 앱으로<br>설치해 보세요</h2><p>홈 화면에서 바로 열 수 있어요.${G.os === 'ios' ? ' <b>아이폰은 설치해야 알림이 와요.</b>' : ''}</p>
+    <div class="chips" id="gd-os" role="group" aria-label="휴대폰 종류" style="margin-top:14px"></div>${installHTML(G.os)}<button type="button" class="full" id="gd-copy" style="margin-top:8px">주소 복사</button><p class="tiny">카카오톡에서 열었다면 주소를 복사해서 ${G.os === 'ios' ? '사파리' : '크롬'}에 붙여 넣으세요.</p>`,
+  push: () => {
+    const h = "<h2>마지막으로,<br>알림을 켜 주세요</h2><p>알림을 켜야 출발할 때를 알려 드릴 수 있어요. 출발과 교통 안내, 가끔 드리는 설문 요청에만 써요.</p>";
+    if (pushOn) return h + '<p class="safe good">알림이 켜져 있어요. 준비가 끝났어요!</p>';
+    if (pushWhy === 'off') return h + `<button type="button" class="pri full" id="gd-push">알림 켜기</button><p class="muted">휴대폰이 물어보면 '허용'을 눌러 주세요. 설정에서 언제든 끌 수 있어요.</p><p class="err" aria-live="polite">${esc(G.msg)}</p>`;
+    if (pushWhy === 'ios') return h + '<p class="safe">아이폰은 홈 화면에 설치한 앱에서 켤 수 있어요. 앞 화면의 방법대로 설치하고 열면 다시 안내해 드릴게요.</p>';
+    return h + `<p class="safe">${esc(PUSH_OFF[pushWhy] || '알림 상태를 확인하고 있어요.')}</p>`;
+  }
+};
+function drawGuide(focus) {
+  const k = G.list[G.i], last = G.i === G.list.length - 1;
+  $('#gd-body').innerHTML = PAGES[k](); $('#gd-body h2').id = 'gd-title'; $('#gd-body h2').tabIndex = -1;
+  $('#gd-n').textContent = G.list.length > 1 ? `${G.i + 1} / ${G.list.length}` : '';
+  $('#gd-skip').classList.toggle('hide', last); $('#gd-prev').classList.toggle('hide', G.i === 0);
+  const on = k !== 'push' || pushOn || pushWhy !== 'off';
+  $('#gd-next').textContent = last ? (on ? '시작하기' : '나중에 켜고 시작하기') : '다음'; $('#gd-next').className = on ? 'pri' : 'ghost';
+  if (k === 'install') {
+    chips($('#gd-os'), [['android', '안드로이드'], ['ios', '아이폰']], v => v === G.os, v => { G.os = v; setTimeout(drawGuide); });
+    $('#gd-copy').onclick = async () => { try { await navigator.clipboard.writeText(location.origin); toast('주소를 복사했어요'); } catch (e) { toast('복사하지 못했어요. 주소창에서 복사해 주세요'); } };
+  }
+  const p = $('#gd-push'); if (p) p.onclick = async () => { p.disabled = true; G.msg = ''; try { await enablePush(); } catch (e) { G.msg = e.message; } await pushState(); if (gdDlg.open) drawGuide(); };
+  if (focus) { gdDlg.scrollTop = 0; $('#gd-title').focus(); }
+}
+async function openGuide(only) {
+  G.list = only || ['team', 'what', 'tabs', 'late', ...(isApp() ? [] : ['install']), 'push']; G.i = 0; G.msg = '';
+  if (!gdDlg.open) gdDlg.showModal();
+  drawGuide(true); await pushState(); if (gdDlg.open && G.list[G.i] === 'push') drawGuide();
+}
+$('#gd-next').onclick = () => { if (G.i === G.list.length - 1) gdDlg.close(); else { G.i++; drawGuide(true); } };
+$('#gd-prev').onclick = () => { G.i--; drawGuide(true); };
+// 아이폰은 설치해야 알림을 켤 수 있어서, 건너뛰어도 설치 화면은 보여 줌
+const skipTo = () => { const n = G.list.indexOf('install'); return isIOS && n > G.i ? n : G.list.length - 1; };
+$('#gd-skip').onclick = () => { G.i = skipTo(); drawGuide(true); };
+gdDlg.addEventListener('close', () => { if (isApp()) store.set('guideApp', true); if (sess && !AL.guide) { AL.guide = true; api('/api/alerts', { guide: true }, 'PUT').catch(() => {}); } });
+// 처음 로그인했으면 안내를, 아이폰 홈 화면 앱을 처음 열었으면 알림 화면만 보여 줌
+async function firstGuide() {
+  if (!sess || !(await loadAlerts()) || document.querySelector('dialog[open]')) return;
+  if (AL.consent === false) return askConsent(true);
+  if (AL.guide === false) return openGuide();
+  if (isIOS && isApp() && !store.get('guideApp')) { await pushState(); if (!pushOn) openGuide(['push']); }
+}
+
+const li = a => `<ul class="pts">${a.map(x => `<li>${x}</li>`).join('')}</ul>`;
+const HELP = [
+  ['출발 알림은 이런 앱이에요', [
+    ['지도 앱과 무엇이 다른가요?', '<p>지도 앱은 내가 찾아볼 때 알려 주지만, 출발 알림은 약속을 한 번 넣어 두면 먼저 알려 드려요.</p>' + li(['출발 전에 이동 시간을 다시 확인해요', '주차나 건물 이동에 쓸 여유 시간까지 더해요', '늦을 때 보낼 메시지를 만들고, 뒤 일정을 미룰 시각도 계산해요'])],
+    ['세 탭은 언제 쓰나요?', li(['<b>지금 약속</b>: 오늘 곧 있을 약속 하나', '<b>일정</b>: 미리 넣어 두는 약속', '<b>자주 가는 길</b>: 차로 다니는 출근길처럼 반복되는 길'])]]],
+  ['출발 시각과 알림', [
+    ['추천 출발 시각은 어떻게 정하나요?', '<p>약속 시각에서 이동 시간과 여유 시간을 빼요.</p><p>예를 들어 약속이 오후 7시, 이동이 35분, 여유 시간이 10분이면 <b>오후 6:10~6:15</b>를 추천해요. 여유 시간은 설정에서 바꿀 수 있어요.</p>'],
+    ['알림은 언제 오나요?', li(['<b>자동차·대중교통</b>: 추천 출발 15분 전쯤. 그 뒤 이동 시간이 5분 이상 늘면 다시 알려요', '<b>도보·자전거</b>: 추천 출발 5분 전쯤', "<b>지금 약속</b>: 계산한 뒤 알림 버튼을 눌러야 와요"])],
+    ["'자주 가는 길'은 왜 알림이 안 오나요?", "<p>평소보다 막힐 때만 하루 한 번 알려 드려요. 알림이 없으면 평소와 비슷하다는 뜻이에요. 몇 분 이상 막히면 알릴지는 '자주 가는 길' 탭에서 고를 수 있어요.</p>"],
+    ['알림이 오지 않아요', li(['설정에서 알림이 켜져 있는지 확인하고 테스트 알림을 보내 보세요', '아이폰은 홈 화면에 설치한 앱에서 켜야 해요', '휴대폰 설정에서 알림이 차단돼 있지 않은지 확인해 주세요'])],
+    ['카카오맵과 시간이 달라요', '<p>교통 상황은 계속 바뀌어서, 확인한 때가 다르면 시간도 조금 다를 수 있어요.</p>']]],
+  ['알아 두면 편한 기능', [
+    ['늦을 것 같으면 어떻게 하나요?', "<p>'일정'에서 <b>늦을 것 같아요</b>를 누르세요. 상대에게 메시지를 보내고 뒤 일정도 미룰 수 있어요. 메시지는 직접 보내기 전까지 전송되지 않아요.</p>"],
+    ['이런 기능도 있어요', li(['<b>자주 쓰는 장소</b>: 집, 회사를 저장해 두고 바로 골라요', '<b>시간표</b>: 하루 일정과 이동 시간을 한눈에 봐요', '<b>말투 기억</b>: 저장한 사람에게 쓴 말투를 기억해요', "<b>캘린더 추가</b>: 일정의 ⋯ 버튼에서 구글 캘린더로 보내요"])],
+    ['휴대폰에 앱으로 설치하고 싶어요', `<p><b>안드로이드</b></p>${installHTML('android')}<p style="margin-top:14px"><b>아이폰</b></p>${installHTML('ios')}`]]],
+  ['개인정보', [
+    ['내 정보는 어떻게 지키나요?', '<p>꼭 필요한 정보만 받고, 정해진 기간만 보관해요.</p>' + li(['내 일정은 다른 사용자에게 보이지 않아요', '비밀번호는 알아볼 수 없게 바꿔 저장해서 저희 팀도 볼 수 없어요', '보낸 메시지는 기록하지 않아요. 다음에 쓸 말투만 기억해요', '광고에 쓰거나 다른 곳에 팔지 않아요', '그 밖의 정보는 팀원이 오류를 확인하거나 앱을 고칠 때만 봐요'])],
+    ['언제 지워지나요?', "<p>프로젝트가 끝나는 <b>2027년 1월 9일까지만</b> 보관하고 지워요. 그 전에도 설정 맨 아래 <b>계정 삭제</b>로 직접 지울 수 있어요.</p>"],
+    ['다른 회사에도 전달되나요?', '<p>길을 찾을 때 카카오에 장소와 이동 정보만 보내요. 이름과 이메일은 보내지 않아요. 저장과 서버 운영에는 Supabase와 Vercel을 이용해요.</p>']]]
+];
+$('#hp-list').className = 'help';
+$('#hp-list').innerHTML = HELP.map(([t, a]) => `<h3>${t}</h3>${a.map(([k, v]) => `<details><summary>${k}</summary><div>${v}</div></details>`).join('')}`).join('');
+$('#hp-open').onclick = () => { setDlg.close(); hpDlg.showModal(); hpDlg.scrollTop = 0; log('feature', { name: '도움말' }); };
+$('#hp-close').onclick = () => hpDlg.close();
+$('#hp-tour').onclick = () => { hpDlg.close(); openGuide(); };
+$('#ac-open').onclick = () => { setDlg.close(); $('#ac-msg').textContent = ''; acDlg.showModal(); };
+$('#ac-no').onclick = () => acDlg.close();
+$('#ac-yes').onclick = async e => {
+  const b = e.currentTarget; b.disabled = true;
+  try { await api('/api/auth', { action: 'delete' }); try { const s = await mySub(); if (s) await s.unsubscribe(); } catch (x) {} acDlg.close(); logout(); toast('계정과 저장된 정보를 지웠어요'); }
+  catch (err) { $('#ac-msg').textContent = err.message; }
+  b.disabled = false;
+};
+
 /* ---------- 시작 ---------- */
 const params = new URLSearchParams(location.search), fromAlert = params.get('route'), fromNow = params.get('now'), fromAsk = params.get('survey');
 if (fromAlert) {
@@ -1591,7 +1701,7 @@ if (fromNow) { log('open_from_alert', { id: fromNow, kind: 'now' }); history.rep
 renderDays();
 route();
 loadTones();
-if (fromNow) openReminder(fromNow); else loadAlerts();
+if (fromNow) openReminder(fromNow); else if (fromAlert) loadAlerts(); else firstGuide();
 if (fromAsk) { wantSurvey = fromAsk; history.replaceState(null, '', location.pathname + location.hash); }
 busy = !!(fromAlert || fromNow);
 leftForm();

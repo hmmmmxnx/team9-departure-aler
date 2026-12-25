@@ -12,6 +12,8 @@ create table if not exists user_settings (
   updated_at timestamptz default now()
 );
 alter table user_settings add column if not exists threshold_min int not null default 10; -- 이 파일의 이전 버전을 이미 실행한 경우
+alter table user_settings add column if not exists guided boolean not null default false; -- 처음 안내를 봤으면 true
+alter table user_settings add column if not exists consent_at timestamptz;                -- 개인정보 안내에 동의한 시각
 
 -- '지금 약속' 탭에서 예약한 출발 알림(약속 시각이 지나면 서버가 줄째로 지워요)
 create table if not exists reminders (

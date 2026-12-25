@@ -91,7 +91,7 @@ export default handle(async (req, res) => {
     const b = req.body || {};
     const contact = cleanName(b.contact);
     if (b.action === 'sent') {
-      await db('messages', { method: 'POST', body: { user_id: user.id, contact_name: contact || null, tone: String(b.tone || '').slice(0, 60), text: String(b.text || '').slice(0, 1000), via: String(b.via || '').slice(0, 20), edited: !!b.edited } });
+      // 보낸 메시지는 저장하지 않음(보낸 방법과 횟수는 이용 기록 send에 남음). 저장한 이름이면 말투만 기억함
       // 저장하지 않은 이름이면 말투를 기억하지 않음. 일정 미루기는 정해진 문장이라 말투와 상관없음
       if (!contact || b.tone === 'postpone') return res.json({ ok: true, saved: false });
       const [known] = await db(`contacts?user_id=eq.${q(user.id)}&name=eq.${q(contact)}&select=id&limit=1`);

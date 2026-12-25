@@ -101,6 +101,17 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
 .tt-now{position:absolute;left:0;right:0;border-top:2px solid var(--acc);pointer-events:none}.tt-now span{position:absolute;top:-10px;left:0;width:40px;background:var(--acc);color:#fff;border-radius:6px;font-size:12px;font-weight:700;line-height:18px;text-align:center}
 .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#111;color:#fff;padding:12px 18px;border-radius:12px;font-size:15px;max-width:90vw}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.facts{margin:0}.facts dt{font-weight:700;font-size:14px;margin-top:10px}.facts dd{margin:2px 0 0;font-size:15px}
+.safe{background:var(--soft);border-radius:12px;padding:12px 14px;margin:14px 0 0;font-weight:600;font-size:15px}
+.pts{margin:4px 0 0;padding-left:20px;font-size:14px}.pts li{margin:6px 0}
+.gd{display:flex;flex-direction:column;min-height:min(540px,calc(100dvh - 60px))}.gd-top{display:flex;justify-content:space-between;align-items:center;min-height:36px}
+#gd-body{flex:1;padding:14px 0 4px}#gd-body h2{font-size:24px;line-height:1.3;outline:none;word-break:keep-all}#gd-body p{margin:10px 0 0;word-break:keep-all}
+.team{display:inline-block;background:var(--soft);border-radius:10px;padding:8px 12px;font-weight:700;font-size:14px;margin-bottom:16px}
+.push-ex{display:flex;gap:12px;align-items:flex-start;background:var(--soft);border-radius:16px;padding:14px;margin-top:20px}.push-ex img{width:38px;height:38px;border-radius:9px;flex:none}.push-ex b{display:block}.push-ex span{font-size:14px}
+.tabs3{margin:18px 0 0;padding:0;list-style:none}.tabs3 li{border-top:1px solid var(--line);padding:12px 0}.tabs3 b{display:block;font-size:17px}.tabs3 span,.push-ex span{word-break:keep-all}.tabs3 span{color:var(--mute);font-size:15px}
+.steps{margin:14px 0 0;padding-left:22px}.steps li{margin:8px 0;word-break:keep-all}
+.help h3{margin:22px 0 4px}.help details{margin:0;border-top:1px solid var(--line)}.help summary{color:var(--ink);font-size:16px;font-weight:600;text-decoration:none;min-height:50px;justify-content:space-between;gap:10px;list-style:none}.help summary::-webkit-details-marker{display:none}.help summary::after{content:'+';color:var(--mute);font-size:20px;font-weight:400}.help details[open] summary::after{content:'−'}
+.help details>div{padding:0 0 14px;font-size:15px}.help details p{margin:0 0 8px}.help .pts{font-size:15px}
 </style>
 </head>
 <body>
@@ -121,7 +132,8 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
     <p class="muted">로그인하면 내 일정과 말투가 저장돼서 다른 기기에서도 이어서 쓸 수 있어요.</p>
     <form id="auth-form">
       <label for="au-email">이메일</label><input type="email" id="au-email" autocomplete="email" required>
-      <label for="au-pw">비밀번호 <span class="muted">(6자 이상)</span></label><input type="password" id="au-pw" autocomplete="current-password" minlength="6" required>
+      <label for="au-pw">비밀번호 <span class="muted">(6자 이상)</span></label><input type="password" id="au-pw" autocomplete="current-password" minlength="6" aria-describedby="au-pw-tip" required>
+      <p id="au-pw-tip" class="muted" style="margin:6px 0 12px">처음 가입한다면 기억하기 쉬운 비밀번호로 해 주세요.</p>
       <button class="pri full" type="submit" id="au-login">로그인</button>
       <button class="ghost full" type="button" id="au-signup" style="margin-top:8px">처음이에요 · 회원가입</button>
     </form>
@@ -177,6 +189,7 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
 <!-- 설정 -->
 <dialog id="settings" aria-labelledby="set-title"><div class="set">
   <h2 id="set-title">설정</h2>
+  <button type="button" class="full" id="hp-open" style="margin-top:12px">도움말 · 자주 묻는 질문</button>
   <h3>여유 시간</h3>
   <p class="muted" style="margin:4px 0 10px">건물 이동, 주차처럼 이동 말고 더 걸리는 시간이에요. 고른 시간만큼 일찍 출발하도록 추천하고 알려 드려요.</p>
   <div class="chips" id="set-buf"></div>
@@ -194,6 +207,9 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
   <h3>의견 보내기</h3>
   <p class="muted" style="margin:4px 0 10px">불편했던 점을 알려 주시면 앱을 고치는 데 참고할게요.</p>
   <button type="button" class="full" id="fb-open" style="margin-top:0">불편한 점 보내기</button>
+  <h3>계정</h3>
+  <p class="muted" style="margin:4px 0 10px">계정과 저장된 정보를 모두 지워요.</p>
+  <button type="button" class="full ghost err" id="ac-open" style="margin-top:0">계정 삭제</button>
   <button type="button" class="full" id="set-close" style="margin-top:8px">닫기</button>
 </div></dialog>
 <!-- 예약한 알림 -->
@@ -311,6 +327,46 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
   <p class="muted" style="margin:4px 0 0">색칠한 칸은 일정, 점선 칸은 추천 출발 시각부터 약속 시각까지예요(여유 시간 포함). 지난 시간은 어둡게 보여요.</p>
   <div class="tt-scroll" id="tt-scroll" tabindex="0" role="region" aria-labelledby="tt-title"><div class="tt-grid" id="tt-grid"></div></div>
   <button type="button" class="full" id="tt-close" autofocus style="margin-top:12px">닫기</button>
+</div></dialog>
+<!-- 가입 전 개인정보 동의 -->
+<dialog id="cs" aria-labelledby="cs-title"><div class="set">
+  <h2 id="cs-title" tabindex="-1" autofocus style="outline:none">가입 전에 확인해 주세요</h2>
+  <p style="margin:8px 0 12px">출발 시각을 알려 드리는 데 필요한 정보만 받아요.</p>
+  <dl class="facts">
+    <dt>받는 정보</dt><dd>이메일과 비밀번호, 일정과 장소(현재 위치 포함), 만날 사람 이름과 말투, 알림 받을 기기 정보, 이용 기록과 설문 답변</dd>
+    <dt>쓰는 곳</dt><dd>출발 시각 계산과 알림, 앱 개선</dd>
+    <dt>보관 기간</dt><dd><b>2027년 1월 9일까지</b> 보관하고 지워요. 그 전에도 설정에서 계정을 삭제할 수 있어요.</dd>
+  </dl>
+  <p class="safe">광고에 쓰거나 다른 곳에 팔지 않아요.<br>보낸 메시지는 기록하지 않아요.</p>
+  <details><summary>자세히 보기</summary><ul class="pts">
+    <li>비밀번호는 알아볼 수 없게 바꿔 저장해서 저희 팀도 볼 수 없어요.</li>
+    <li>그 밖의 정보는 팀원이 오류를 확인하거나 앱을 고칠 때만 봐요.</li>
+    <li>정보는 Supabase와 Vercel 서비스를 이용해 저장하고 처리해요.</li>
+    <li>길을 찾을 때 카카오에는 장소와 이동 정보만 보내요. 이름과 이메일은 보내지 않아요.</li>
+  </ul></details>
+  <p class="muted" id="cs-out" style="margin:10px 0 0">동의하지 않아도 되지만, 그러면 가입할 수 없어요.</p>
+  <div class="row"><button type="button" class="ghost" id="cs-no">취소</button><button type="button" class="pri" id="cs-yes">동의하고 가입</button></div>
+</div></dialog>
+<!-- 처음 안내 -->
+<dialog id="gd" aria-labelledby="gd-title"><div class="set gd">
+  <div class="gd-top"><span class="muted" id="gd-n"></span><button type="button" class="small ghost" id="gd-skip">건너뛰기</button></div>
+  <div id="gd-body"></div>
+  <div class="row"><button type="button" class="ghost" id="gd-prev">이전</button><button type="button" class="pri" id="gd-next">다음</button></div>
+</div></dialog>
+<!-- 도움말 -->
+<dialog id="hp" aria-labelledby="hp-title"><div class="set">
+  <h2 id="hp-title" tabindex="-1" autofocus style="outline:none">도움말</h2>
+  <p class="muted" style="margin:4px 0 0">궁금한 질문을 누르면 답이 나와요.</p>
+  <div id="hp-list"></div>
+  <button type="button" class="full" id="hp-tour">처음 안내 다시 보기</button>
+  <button type="button" class="full" id="hp-close" style="margin-top:8px">닫기</button>
+</div></dialog>
+<!-- 계정 삭제 -->
+<dialog id="ac" aria-labelledby="ac-title"><div class="set">
+  <h2 id="ac-title" tabindex="-1" autofocus style="outline:none">계정을 삭제할까요?</h2>
+  <p style="margin:8px 0 0">일정, 자주 가는 길, 장소, 이름과 말투, 이용 기록과 설문 답변이 모두 지워져요. <b>되돌릴 수 없어요.</b></p>
+  <p id="ac-msg" class="err" aria-live="polite" style="margin:8px 0 0"></p>
+  <div class="row"><button type="button" class="ghost" id="ac-no">취소</button><button type="button" class="pri" id="ac-yes">모두 지우고 삭제</button></div>
 </div></dialog>
 <script src="/app.js" defer></script>
 </body>

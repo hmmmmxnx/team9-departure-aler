@@ -2,6 +2,7 @@
 // GET    /api/alerts                         여유 시간 + 막힘 알림 기준 + 예약한 출발 알림
 // PUT    { buffer: 5|10|15|20 }              여유 시간 변경
 // PUT    { threshold: 5|10|15|20 }           막힘 알림 기준 변경
+// PUT    { guide: true } · { consent: true }  처음 안내를 봤음 · 개인정보 안내에 동의함(GET의 guide·consent)
 // POST   { origin, dest, mode, appt, min }   '지금 약속' 출발 알림 예약 (origin·dest: _lib.js의 '장소' 모양, appt: UTC 밀리초, min: 화면에 보여 준 소요시간)
 //        그 뒤 확인과 알림은 cron이 '일정'과 같은 규칙으로 함
 // DELETE /api/alerts?id=                     예약 취소
@@ -19,10 +20,10 @@ export default handle(async (req, res) => {
 
   if (req.method === 'GET') {
     const [set, rem] = await Promise.all([
-      db(`user_settings?user_id=eq.${uid}&select=buffer_min,threshold_min`),
+      db(`user_settings?user_id=eq.${uid}&select=buffer_min,threshold_min,guided,consent_at`),
       db(`reminders?user_id=eq.${uid}&appt_at=gt.${q(new Date(now).toISOString())}&order=appt_at`)
     ]);
-    return res.json({ buffer: set[0] ? set[0].buffer_min : DEFAULT_BUFFER, threshold: set[0] ? set[0].threshold_min : DEFAULT_THRESHOLD, reminders: rem.map(out) });
+    return res.json({ buffer: set[0] ? set[0].buffer_min : DEFAULT_BUFFER, threshold: set[0] ? set[0].threshold_min : DEFAULT_THRESHOLD, guide: !!(set[0] && set[0].guided), consent: !!(set[0] && set[0].consent_at), reminders: rem.map(out) });
   }
 
   if (req.method === 'PUT') {
@@ -35,6 +36,8 @@ export default handle(async (req, res) => {
       if (!THRESHOLDS.includes(b.threshold)) throw fail(400, '막힘 알림 기준을 다시 골라 주세요');
       body.threshold_min = b.threshold;
     }
+    if (b.guide === true) body.guided = true;
+    if (b.consent === true) body.consent_at = new Date(now).toISOString();
     if (!Object.keys(body).length) throw fail(400, '바꿀 설정이 없어요');
     await db('user_settings?on_conflict=user_id', { method: 'POST', prefer: 'resolution=merge-duplicates', body: { user_id: user.id, ...body, updated_at: new Date(now).toISOString() } });
     return res.json({ ok: true });
