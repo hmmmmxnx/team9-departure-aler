@@ -1,18 +1,19 @@
 // 경로와 일정 (로그인 필요)
 // GET    /api/routes                     내 고정 경로 + 오늘 이후 1회성 일정 + 오늘 확인 기록
 //        장소(origin·dest·vias)를 저장하는 모양은 _lib.js의 '장소' 참고. 카카오에서 받은 이름·좌표는 저장하지 않음
-// POST   { kind:'repeat', usual, vias, sure, ... }  고정 경로 등록. usual: 사용자가 적은 평소 소요시간(분), vias: 꼭 지나는 곳(최대 2곳)
+// POST   { kind:'repeat', usual, vias, sure, ... }  고정 경로 등록. usual: 사용자가 적은 평소 출발 시각과 도착 시각의 차이(분), vias: 꼭 지나는 곳(최대 2곳)
 //        카카오 예상과 많이 다르면 저장하지 않고 { confirm }을 돌려줌. 그래도 등록하려면 sure:true
 // POST   { kind:'once', mode, ... }      1회성(가변) 일정 등록. mode: car(기본)·transit·walk·bike
 // PATCH  { id, arrive_time }             일정 시각만 변경(뒤로 미루기)
 // PATCH  { id, end_time }                일정의 끝나는 시각만 변경(늦게 끝날 때). 이동 시간과 알림은 그대로
 // PATCH  { id, dest, date, arrive, ... }  일정 수정(등록할 때와 같은 항목을 모두 보냄)
 //        일정을 추가·수정·삭제하면 '앞 일정 장소에서 출발'하는 다른 일정의 출발지와 이동 시간도 다시 계산하고 { changed }로 알려 줌
-// PATCH  { id, usual }                   고정 경로의 평소 소요시간만 변경
+// PATCH  { id, shift }                   고정 경로의 출발 시각을 평소보다 몇 분 앞당길지(5분 단위) · 0이면 원래대로
 // PATCH  { id, kind:'repeat', ... }      고정 경로 수정(등록할 때와 같은 항목을 모두 보냄. { confirm }도 등록할 때와 같음)
 // PUT    { action:'claim', device }      로그인 전에 이 기기로 만든 경로를 내 계정으로 옮기기
 // DELETE /api/routes?id=                 삭제
 import { handle, db, eta, etaBy, isFixed, MODES, fail, isDevice, placeIn, samePlace, locate, q, requireUser, kstParts, kstAt, kstDate, kstHM, toMin, fromMin, partsOf, DEFAULT_THRESHOLD, logEvent } from './_lib.js';
+import { canShift, MAX_SHIFT, SHIFT_STEP } from './_repeat.js';
 
 // 이용 기록에 남길 약속 정보
 const apptLog = r => ({ id: r.id, date: r.date, time: r.arrive_time, mode: r.mode });
@@ -31,7 +32,7 @@ function nextDepart(days, hhmm) {
   return null;
 }
 const MAX_VIAS = 2;
-const usualMin = v => { if (!Number.isInteger(v) || v < 1 || v > 600) throw fail(400, '평소 소요시간을 1~600분 사이 숫자로 넣어 주세요'); return v; };
+const usualMin = v => { if (!Number.isInteger(v) || v < 1 || v > 600) throw fail(400, '평소 출발 시각과 도착 시각을 다시 확인해 주세요. 10시간 이내여야 해요'); return v; };
 
 /* ---------- 일정의 이동 시간 ---------- */
 const UUID = /^[0-9a-f-]{36}$/;
@@ -49,7 +50,7 @@ async function calcTravel(o, d, arriveAt, mode) {
   return Math.max(1, Math.round(r1.sec / 60));
 }
 // 이동 시간이 바뀌면 이미 보낸 알림·교통 확인 표시도 지워서 새 시각으로 다시 알림
-const timing = (r, min) => ({ baseline_min: min, depart_time: kstHM(arriveMs(r) - min * 60e3), alerted_min: null, last_alert_date: null, last_checked_at: null, depart_alert_key: null });
+const timing = (r, min) => ({ baseline_min: min, depart_time: kstHM(arriveMs(r) - min * 60e3), alerted_min: null, last_alert_date: null, last_checked_at: null, depart_alert_key: null, eased_key: null });
 const dayRoutes = (uid, date) => db(`routes?user_id=eq.${uid}&kind=eq.once&active=eq.true&date=eq.${date}&order=arrive_time,created_at`);
 const prevOf = (day, r) => day.filter(x => x.id !== r.id && x.arrive_time < r.arrive_time).sort((a, b) => a.arrive_time.localeCompare(b.arrive_time)).pop();
 // day: 바뀐 뒤의 하루 일정. '앞 일정 장소에서 출발'하는 일정의 출발지를 새 앞 일정에 맞추고, 저장할 내용을 돌려줌(저장은 하지 않음)
@@ -100,7 +101,7 @@ async function repeatRow(b, uid, old) {
       if (Math.abs(est - usual) >= (set ? set.threshold_min : DEFAULT_THRESHOLD)) return { confirm: { est, usual } };
     }
   }
-  return { moved, row: {
+  return { moved: moved || old.baseline_min !== usual, row: {
     name: String(b.name || '자주 가는 길').slice(0, 30),
     origin: o, dest: d,
     depart_time: b.depart, days, baseline_min: usual, usual_by_user: true, vias: vias.length ? vias : null
@@ -163,7 +164,7 @@ export default handle(async (req, res) => {
   }
 
   if (req.method === 'PATCH') {
-    const b = req.body || {}, { id, arrive_time, usual } = b;
+    const b = req.body || {}, { id, arrive_time } = b;
     if (b.kind === 'repeat') {
       if (!UUID.test(id || '')) throw fail(400, '잘못된 요청이에요');
       const mine = `routes?id=eq.${q(id)}&user_id=eq.${uid}&kind=neq.once&active=eq.true`;
@@ -171,18 +172,25 @@ export default handle(async (req, res) => {
       if (!old) throw fail(404, '경로를 찾지 못했어요');
       const r = await repeatRow(b, uid, old);
       if (r.confirm) return res.json({ confirm: r.confirm });
-      // 가는 길이나 출발 시각이 바뀌면 오늘 확인 기록과 알림 표시를 지워서 새 경로로 다시 확인
-      const [saved] = await db(mine, { method: 'PATCH', prefer: 'return=representation', body: { ...r.row, ...(r.moved ? { last_alert_date: null, last_checked_at: null } : {}) } });
+      // 가는 길이나 시각이 바뀌면 오늘 확인 기록과 알림 표시, 앞당긴 시각을 지워서 새 경로로 다시 확인
+      const [saved] = await db(mine, { method: 'PATCH', prefer: 'return=representation', body: { ...r.row, ...(r.moved ? { last_alert_date: null, last_checked_at: null, depart_alert_key: null, eased_key: null, shift_min: 0, recent: '', recent_on: null, delays: [] } : {}) } });
       if (!saved) throw fail(404, '경로를 찾지 못했어요');
       if (r.moved) await db(`checks?route_id=eq.${q(id)}`, { method: 'DELETE' });
       await logEvent(user.id, 'route_edit', { id });
       return res.json({ route: saved });
     }
-    if (usual !== undefined) {
-      if (!/^[0-9a-f-]{36}$/.test(id || '')) throw fail(400, '잘못된 요청이에요');
-      const done = await db(`routes?id=eq.${q(id)}&user_id=eq.${uid}&kind=neq.once&active=eq.true`, { method: 'PATCH', prefer: 'return=representation', body: { baseline_min: usualMin(usual), usual_by_user: true } });
-      if (!done.length) throw fail(404, '경로를 찾지 못했어요');
-      return res.json({ ok: true });
+    if (b.shift !== undefined) {
+      if (!UUID.test(id || '')) throw fail(400, '잘못된 요청이에요');
+      const mine = `routes?id=eq.${q(id)}&user_id=eq.${uid}&kind=neq.once&active=eq.true`, to = b.shift, on = to !== 0;
+      if (!Number.isInteger(to) || to < 0 || to > MAX_SHIFT || to % SHIFT_STEP) throw fail(400, '앞당길 시간을 다시 골라 주세요');
+      const [r] = await db(mine);
+      if (!r) throw fail(404, '경로를 찾지 못했어요');
+      if (on && (!canShift(r) || to <= r.shift_min)) throw fail(409, '이미 바뀌었어요. 화면을 새로고침해 주세요');
+      // 바꾸고 나면 지난 지연 기록은 지우고 새로 셈. 두 번 눌러도 한 번만 바뀌게 그사이 바뀌지 않았을 때만 저장
+      const [saved] = await db(`${mine}&shift_min=eq.${r.shift_min}`, { method: 'PATCH', prefer: 'return=representation', body: { shift_min: to, recent: '', delays: [] } });
+      if (!saved) throw fail(409, '이미 바뀌었어요. 화면을 새로고침해 주세요');
+      await logEvent(user.id, 'route_shift', { id, on, by: 'user' });
+      return res.json({ ok: true, route: saved });
     }
     if (b.end_time !== undefined) {
       if (!UUID.test(id || '') || !HHMM.test(b.end_time || '')) throw fail(400, '잘못된 요청이에요');
@@ -255,7 +263,7 @@ export default handle(async (req, res) => {
   if (req.method === 'DELETE') {
     const id = String(req.query.id || '');
     if (!/^[0-9a-f-]{36}$/.test(id)) throw fail(400, '잘못된 요청이에요');
-    const [gone] = await db(`routes?id=eq.${q(id)}&user_id=eq.${uid}&active=eq.true`, { method: 'PATCH', prefer: 'return=representation', body: { active: false } });
+    const [gone] = await db(`routes?id=eq.${q(id)}&user_id=eq.${uid}&active=eq.true`, { method: 'PATCH', prefer: 'return=representation', body: { active: false, delays: [] } });
     if (gone) await logEvent(user.id, gone.kind === 'once' ? 'schedule_delete' : 'route_delete', { id });
     if (!gone || gone.kind !== 'once') return res.json({ ok: true });
     // 이미 시작한 일정을 지우면 사용자는 그 장소에 있으므로 뒤 일정의 출발지를 그대로 둠

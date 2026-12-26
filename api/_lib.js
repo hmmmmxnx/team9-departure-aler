@@ -38,7 +38,7 @@ export const partsOf = d => { const [y, m, dd] = d.split('-').map(Number); retur
 // 여유 시간이 10분이면 '늦어도' 시각보다 10~15분 일찍 출발을 추천하고, 추천 시간대가 시작되기 5분 전에 알림 (화면 app.js와 같은 규칙)
 export const BUFFERS = [5, 10, 15, 20];
 export const DEFAULT_BUFFER = 10;
-// '자주 가는 길'의 막힘 알림 기준: 평소보다 이만큼(분) 이상 늘어나면 알림. 여유 시간처럼 계정에 하나만 저장
+// '자주 가는 길'의 지연 알림 기준: 평소보다 이만큼(분) 이상 더 걸리면 지연 알림, 아니면 출발 알림. 여유 시간처럼 계정에 하나만 저장
 export const THRESHOLDS = [5, 10, 15, 20];
 export const DEFAULT_THRESHOLD = 10;
 export const departPlan = (latest, buffer) => ({ from: latest - (buffer + 5) * 60e3, to: latest - buffer * 60e3, alertAt: latest - (buffer + 10) * 60e3 });

@@ -178,11 +178,11 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
 <section id="v-routine" class="hide">
   <div class="card">
     <h2>내 경로 <span class="only">자동차 전용</span></h2>
-    <p class="muted" style="word-break:keep-all"><b>차로</b> 자주 다니는 길을 등록하면, 출발 1시간 전부터 도로 교통을 확인해서 평소보다 막히면 알려 드려요.</p>
+    <p class="muted" style="word-break:keep-all"><b>차로</b> 자주 다니는 길을 등록하면, 고른 요일마다 출발 전에 도로 교통을 확인하고 언제 나가면 좋을지 알려 드려요.</p>
     <p class="muted">대중교통으로 가신다면 <a href="#plan" class="go">'일정'에 등록해 주세요</a>.</p>
-    <p style="margin:8px 0 8px" id="b-th-t"><b>평소보다 몇 분 이상 막히면 알려 드릴까요?</b></p>
+    <p style="margin:8px 0 8px" id="b-th-t"><b>평소보다 몇 분 이상 더 걸리면 '지연 알림'을 드릴까요?</b></p>
     <div class="chips" id="b-th" role="group" aria-labelledby="b-th-t"></div>
-    <p id="b-th-msg" class="muted" aria-live="polite" style="margin:8px 0 12px">모든 경로에 똑같이 적용돼요.</p>
+    <p id="b-th-msg" class="muted" aria-live="polite" style="margin:8px 0 12px">그보다 적게 늘거나 평소와 같으면 '출발 알림'을 드려요. 모든 경로에 똑같이 적용돼요.</p>
     <div class="row acts"><button type="button" class="pri" id="b-open">+ 경로 등록</button></div>
     <div id="b-list"><p class="muted">불러오는 중…</p></div>
   </div>
@@ -251,8 +251,8 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
   <p class="muted" style="margin:0 0 6px">어느 길로 가시는지 알기 위해서예요. 비워 두면 카카오 추천 경로로 계산해요.</p>
   <div id="b-via1"></div><div id="b-via2-wrap" class="hide" style="margin-top:8px"><div id="b-via2"></div><p class="muted" style="margin:6px 0 0">지나는 순서대로 넣어 주세요.</p></div>
   <label for="b-time">평소 출발 시각</label><input type="time" id="b-time" value="08:00">
-  <label for="b-usual">이 시각에 출발하면 차로 보통 몇 분 걸리나요?</label>
-  <div class="mins"><input type="number" id="b-usual" inputmode="numeric" min="1" max="600" step="1" placeholder="예: 35"><span>분</span></div>
+  <label for="b-arrive">평소 도착 시각</label><input type="time" id="b-arrive" aria-describedby="b-arrive-t">
+  <p id="b-arrive-t" class="muted" aria-live="polite" style="margin:6px 0 0"></p>
   <label>요일</label><div class="chips" id="b-days"></div>
   <p id="b-msg" class="muted" aria-live="polite" style="margin:12px 0 0"></p>
   <div class="row"><button type="button" class="ghost" id="b-cancel">취소</button><button type="submit" class="pri" id="b-add">등록</button></div>
@@ -311,7 +311,7 @@ dialog{width:min(420px,calc(100vw - 32px));border:0;border-radius:18px;padding:0
 <!-- 설문: 질문은 서버(api/_survey.js)에서 받아서 그림 -->
 <dialog id="sv" aria-labelledby="sv-title"><form class="set" id="sv-form" novalidate>
   <h2 id="sv-title" tabindex="-1" autofocus style="outline:none;line-height:1.35"></h2>
-  <p class="muted" id="sv-sub" style="margin:4px 0 0">1분이면 끝나요. 답변은 앱을 고치는 데만 써요.</p>
+  <p class="muted" id="sv-sub" style="margin:4px 0 0">2분이면 끝나요. 답변은 앱을 고치는 데만 써요.</p>
   <div id="sv-list"></div>
   <p id="sv-msg" class="err" aria-live="polite" style="margin:12px 0 0"></p>
   <div class="row"><button type="button" class="ghost" id="sv-skip">건너뛰기</button><button type="submit" class="pri" id="sv-send">보내기</button></div>

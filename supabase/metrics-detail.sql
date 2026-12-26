@@ -19,8 +19,15 @@ select type as "행동", coalesce(data->>'name', data->>'from', data->>'tab', ''
 from events group by 1, 2 order by 4 desc, 3 desc;
 
 -- 4. 설문 답변 전체
-select e.created_at at time zone 'Asia/Seoul' as "한국 시각", u.email, e.data->>'survey' as "설문", e.data->>'round' as "몇 번째", e.data->'answers' as "답변"
+select e.created_at at time zone 'Asia/Seoul' as "한국 시각", u.email, e.data->>'survey' as "설문", e.data->>'round' as "몇 차", e.data->'answers' as "답변"
 from events e left join auth.users u on u.id = e.user_id where e.type = 'survey_answer' order by e.id desc;
+
+-- 4-1. 설문 문항마다 답을 고른 사람 수(중복 선택은 고른 답마다 셈. 직접 적은 글은 4번에서 보세요)
+select e.data->>'round' as "몇 차", k.key as "문항", o.v as "답", count(distinct e.user_id) as "사람 수"
+from events e cross join lateral jsonb_each(e.data->'answers') k
+cross join lateral (select jsonb_array_elements_text(case when jsonb_typeof(k.value) = 'array' then k.value else jsonb_build_array(k.value) end) as v) o
+where e.type = 'survey_answer' and k.key <> 'opinion' and k.key not like '%\_etc'
+group by 1, 2, 3 order by 1, 2, 4 desc;
 
 -- 5. 설문 응답률: 띄움·건너뜀·응답, 요청 알림을 보냄·누름
 select data->>'survey' as "설문", type as "행동", count(*) as "횟수", count(distinct user_id) as "사람 수"

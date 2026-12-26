@@ -1,7 +1,7 @@
 // 출발 알림 설정 (로그인 필요)
-// GET    /api/alerts                         여유 시간 + 막힘 알림 기준 + 예약한 출발 알림
+// GET    /api/alerts                         여유 시간 + 지연 알림 기준 + 예약한 출발 알림
 // PUT    { buffer: 5|10|15|20 }              여유 시간 변경
-// PUT    { threshold: 5|10|15|20 }           막힘 알림 기준 변경
+// PUT    { threshold: 5|10|15|20 }           '자주 가는 길'의 지연 알림 기준 변경
 // PUT    { guide: true } · { consent: true }  처음 안내를 봤음 · 개인정보 안내에 동의함(GET의 guide·consent)
 // POST   { origin, dest, mode, appt, min }   '지금 약속' 출발 알림 예약 (origin·dest: _lib.js의 '장소' 모양, appt: UTC 밀리초, min: 화면에 보여 준 소요시간)
 //        그 뒤 확인과 알림은 cron이 '일정'과 같은 규칙으로 함
@@ -33,7 +33,7 @@ export default handle(async (req, res) => {
       body.buffer_min = b.buffer;
     }
     if (b.threshold !== undefined) {
-      if (!THRESHOLDS.includes(b.threshold)) throw fail(400, '막힘 알림 기준을 다시 골라 주세요');
+      if (!THRESHOLDS.includes(b.threshold)) throw fail(400, '지연 알림 기준을 다시 골라 주세요');
       body.threshold_min = b.threshold;
     }
     if (b.guide === true) body.guided = true;
@@ -53,7 +53,7 @@ export default handle(async (req, res) => {
     const appt_at = new Date(appt).toISOString();
     const body = {
       mode: b.mode, origin, dest,
-      baseline_min: min, last_min: null, alerted_min: null, last_checked_at: null, depart_alert_key: null
+      baseline_min: min, last_min: null, alerted_min: null, last_checked_at: null, depart_alert_key: null, eased_key: null
     };
     // 같은 시각의 약속을 다시 예약하면 이전 예약을 바꿈
     let [row] = await db(`reminders?user_id=eq.${uid}&appt_at=eq.${q(appt_at)}`, { method: 'PATCH', prefer: 'return=representation', body });

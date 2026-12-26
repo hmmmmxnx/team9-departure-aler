@@ -1,4 +1,4 @@
--- v3 업데이트: 출발 시각 알림, 여유 시간·막힘 알림 기준 설정, 일정의 소요시간 다시 확인, 일정의 이동 방식 선택, 끝난 일정의 소요시간 지우기, 1분마다 확인, 만날 사람 이름 저장, 자주 쓰는 장소 저장, 설문, 카카오에서 받은 장소 이름·좌표 지우기
+-- v3 업데이트: 출발 시각 알림, 여유 시간·지연 알림 기준 설정, 일정의 소요시간 다시 확인, 일정의 이동 방식 선택, 끝난 일정의 소요시간 지우기, 1분마다 확인, 만날 사람 이름 저장, 자주 쓰는 장소 저장, 설문, 카카오에서 받은 장소 이름·좌표 지우기
 -- Supabase > SQL Editor > 새 쿼리에 붙여 넣고 Run (여러 번 실행해도 괜찮아요)
 -- 순서: 이 SQL을 먼저 실행하고, 바로 이어서 새 코드를 배포(Merge)하세요.
 -- 비밀 키를 적을 곳은 없어요. 그대로 실행하면 돼요.
@@ -8,7 +8,7 @@
 create table if not exists user_settings (
   user_id uuid primary key,
   buffer_min int not null default 10,    -- 여유 시간(분). 건물 이동·주차 등을 위해 출발을 앞당기는 시간
-  threshold_min int not null default 10, -- '자주 가는 길'의 막힘 알림 기준(분). 평소보다 이만큼 이상 늘어나면 알림
+  threshold_min int not null default 10, -- '자주 가는 길'의 지연 알림 기준(분). 평소보다 이만큼 이상 더 걸리면 지연 알림, 아니면 출발 알림
   updated_at timestamptz default now()
 );
 alter table user_settings add column if not exists threshold_min int not null default 10; -- 이 파일의 이전 버전을 이미 실행한 경우
@@ -30,6 +30,7 @@ alter table reminders add column if not exists last_min int;                -- �
 alter table reminders add column if not exists alerted_min int;             -- 알림으로 마지막에 알려 준 소요시간(분)
 alter table reminders add column if not exists last_checked_at timestamptz; -- 마지막으로 확인한 시각(10분 간격 유지)
 alter table reminders add column if not exists depart_alert_key text;       -- 출발 알림을 보냈으면 약속 날짜·시각(중복 방지)
+alter table reminders add column if not exists eased_key text;              -- '길이 풀렸어요' 알림을 보냈으면 약속 날짜·시각(중복 방지)
 -- 이 파일의 이전 버전을 이미 실행한 경우: 쓰지 않는 칸과, 출발지가 없어서 확인할 수 없는 예전 예약을 지움
 alter table reminders drop column if exists latest_at, drop column if exists sent_at,
   drop column if exists origin_name, drop column if exists origin_x, drop column if exists origin_y,
@@ -38,6 +39,7 @@ delete from reminders where baseline_min is null or origin is null or dest is nu
 create index if not exists reminders_appt_idx on reminders(appt_at);
 
 alter table routes add column if not exists depart_alert_key text;       -- 출발 알림을 보낸 일정 날짜·시각(중복 방지)
+alter table routes add column if not exists eased_key text;              -- '길이 풀렸어요' 알림을 보낸 일정 날짜·시각(자주 가는 길은 날짜). 중복 방지
 alter table routes add column if not exists last_checked_at timestamptz; -- 교통을 마지막으로 확인한 시각(10분 간격 유지)
 
 alter table routes add column if not exists alerted_min int;             -- 일정(자동차·대중교통): 알림으로 마지막에 알려 준 소요시간(분)
@@ -60,6 +62,11 @@ alter table routes
 alter table routes add column if not exists vias jsonb;                                -- 꼭 지나는 곳 [장소, 장소] (최대 2곳)
 update routes set vias = null where origin is null and vias is not null; -- 이 파일의 이전 버전에서 좌표로 저장한 값
 alter table routes add column if not exists usual_by_user boolean not null default false; -- 평소 소요시간을 사용자가 적었으면 true
+-- 자주 가는 길: 며칠 계속 막히면 출발 시각을 앞당기기(규칙은 api/_repeat.js)
+alter table routes add column if not exists shift_min int not null default 0;  -- 사용자가 앞당긴 시간(분). 0이면 평소 출발 시각 그대로
+alter table routes add column if not exists recent text not null default '';   -- 알림을 보낸 날마다 한 글자. O: 기준 이상 막힘, M: 앞당긴 시각으로 충분함, N: 평소 수준
+alter table routes add column if not exists recent_on text;                    -- recent의 마지막 글자를 남긴 날
+alter table routes add column if not exists delays jsonb not null default '[]'; -- 평소보다 더 걸린 시간 [{"d":날짜,"m":분}]. 알림을 보낸 최근 3일만 두고 그 전 것은 서버가 지워요
 
 -- 일정: 이동 방식. 이미 등록한 일정은 모두 자동차(car)로 채워져요
 alter table routes add column if not exists mode text not null default 'car'; -- car(자동차), transit(대중교통), walk(도보), bike(자전거)
@@ -90,25 +97,20 @@ create table if not exists places (
   unique (user_id, label)
 );
 
--- 설문 진행 상태(답변은 events 표의 survey_answer). kind: main(출발 알림) · route(자주 가는 길). 규칙은 api/_survey.js
+-- 설문 진행 상태(답변은 events 표의 survey_answer). 기간과 질문은 api/_survey.js
 create table if not exists surveys (
   user_id uuid not null,
-  kind text not null,
-  answered int not null default 0,       -- 응답한 횟수(2번이면 끝)
-  answered_on date,                      -- 마지막으로 응답한 날
-  skips int not null default 0,          -- 연달아 건너뛴 횟수
-  ignores int not null default 0,        -- 연달아 무시한 요청 알림 수
-  missed_on date,                        -- 마지막으로 건너뛰거나 무시한 날
+  kind text not null,                    -- main(설문 1)
+  answered int not null default 0,       -- 마지막으로 응답한 설문이 몇 차인지(0이면 아직)
   asked_on date,                         -- 마지막으로 요청 알림을 보낸 날
-  ask_done boolean not null default true, -- 그 요청을 눌렀거나, 응답했거나, 무시로 셌으면 true
   primary key (user_id, kind)
 );
--- 설문을 보여 줄 때가 됐는지 확인하는 데 쓰는 값. departs: 출발 알림을 받은 약속 수, watch_days: 자주 가는 길을 확인한 날 수
-create or replace view survey_stats with (security_invoker = true) as
-  select user_id,
-    count(distinct data->>'id') filter (where type = 'alert_sent' and data->>'kind' = 'depart' and data->>'ok' = 'true')::int as departs,
-    count(distinct created_at) filter (where type = 'route_check')::int as watch_days
-  from events where user_id is not null and type in ('alert_sent', 'route_check') group by user_id;
+-- 설문을 보여 줄 때가 됐는지 확인하는 데 쓰는 값. alerts: 모든 탭에서 받은 출발·지연 알림 횟수('길이 풀렸어요'는 세지 않음)
+drop view if exists survey_stats;
+create view survey_stats with (security_invoker = true) as
+  select user_id, count(*)::int as alerts
+  from events where user_id is not null and type = 'alert_sent' and data->>'ok' = 'true' and data->>'kind' in ('depart', 'delay', 'route_depart', 'route_delay')
+  group by user_id;
 create index if not exists events_user_idx on events(user_id, type);
 
 alter table surveys       enable row level security;
