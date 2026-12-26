@@ -1,0 +1,15 @@
+# 비밀 키가 들어 있는 환경변수 파일
+.env
+.env.*
+!.env.example
+
+# Vercel 로컬 설정
+.vercel/
+
+# 설치된 패키지
+node_modules/
+
+# 로그·OS 파일
+*.log
+.DS_Store
+Thumbs.db
