@@ -53,7 +53,7 @@ export default handle(async (req, res) => {
     const appt_at = new Date(appt).toISOString();
     const body = {
       mode: b.mode, origin, dest,
-      baseline_min: min, last_min: null, alerted_min: null, last_checked_at: null, depart_alert_key: null, eased_key: null
+      baseline_min: min, last_min: null, alerted_min: null, last_checked_at: null, depart_alert_key: null, delay_key: null
     };
     // 같은 시각의 약속을 다시 예약하면 이전 예약을 바꿈
     let [row] = await db(`reminders?user_id=eq.${uid}&appt_at=eq.${q(appt_at)}`, { method: 'PATCH', prefer: 'return=representation', body });

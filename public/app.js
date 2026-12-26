@@ -592,9 +592,9 @@ function reminderHTML() {
   const L = A.last, fixed = isFixed(L.mode), alertOf = p => alertTime(L.mode, p);
   const say = (t, sub) => `<p style="margin:12px 0 0"><b class="good">${t}</b></p>${sub ? `<p class="muted" style="margin:4px 0 0">${sub}</p>` : ''}`;
   const off = '<div class="row"><button type="button" class="ghost" data-remind="off">알림 취소</button></div>';
-  const AGAIN = '그 뒤 이동 시간이 5분 이상 늘면 다시 알려 드려요.';
+  const AGAIN = '그 뒤 길이 막혀서 늦을 것 같으면 한 번 더 알려 드려요.';
   const rem = findReminder();
-  if (rem && rem.told) return say('출발 알림을 보냈어요', fixed ? '' : '이동 시간이 5분 이상 늘면 다시 알려 드려요.') + (fixed ? '' : off);
+  if (rem && rem.told) return say('출발 알림을 보냈어요', fixed ? '' : '길이 막혀서 늦을 것 같으면 한 번 더 알려 드려요.') + (fixed ? '' : off);
   if (rem) {
     const t = alertOf(departPlan(rem.appt - rem.min * 60e3));
     return say(t <= Date.now() ? '곧 출발 알림을 보내 드려요' : `${ko(t)}${fixed ? '에' : '쯤'} 출발 알림을 보내 드려요`, fixed ? '' : `출발 무렵 이동 시간을 다시 확인해서 알려 드려요. ${AGAIN}`) + off;
@@ -1398,7 +1398,8 @@ function openRoutine(r) {
   if (r || B.id) fillRoutine(r); // 새로 등록할 때는 수정하던 경로의 내용만 비움
   B.id = r ? r.id : null; bAsked = '';
   $('#bd-title').textContent = r ? '자동차 경로 수정' : '자동차 경로 등록'; $('#b-add').textContent = r ? '저장' : '등록';
-  $('#b-msg').className = 'muted'; $('#b-msg').textContent = ''; $('#b-add').disabled = false;
+  $('#b-msg').className = 'muted'; $('#b-add').disabled = false;
+  $('#b-msg').textContent = r && r.shift_min ? `위에는 처음 등록한 시각이 보여요. 지금은 ${r.shift_min}분 앞당긴 ${goAt(r)}에 맞춰 알려 드리고 있어요. 장소나 시각을 바꾸면 앞당긴 시간은 없어져요.` : '';
   if (!r) formOpen('route');
   bdDlg.showModal(); bdDlg.scrollTop = 0;
 }
@@ -1408,6 +1409,7 @@ $('#b-cancel').onclick = () => bdDlg.close();
 // 평소 소요시간(분) = 도착 시각 - 출발 시각. 도착이 출발보다 이르면 다음 날 도착으로 봄. 10시간이 넘으면 잘못 넣은 것으로 보고 null
 const usualOf = () => { const a = $('#b-time').value, z = $('#b-arrive').value, m = a && z ? (toMin(z) - toMin(a) + 1440) % 1440 : 0; return m >= 1 && m <= 600 ? m : null; };
 const USUAL_ERR = '출발 시각과 도착 시각을 다시 확인해 주세요. 오전·오후가 바뀌지 않았나요?';
+const goAt = r => fromMin(toMin(r.depart_time) - (r.shift_min || 0)); // 앞당겼으면 앞당긴 시각이 새 평소 출발 시각
 const arriveOf = r => fromMin(toMin(r.depart_time) + r.baseline_min);
 function showUsual() {
   const both = $('#b-time').value && $('#b-arrive').value, u = usualOf(), t = $('#b-arrive-t');
@@ -1427,16 +1429,16 @@ function adviceOf(r) {
 }
 function shiftHTML(r) {
   const n = /O*$/.exec(r.recent || '')[0].length, now = r.shift_min || 0, at = m => fromMin(toMin(r.depart_time) - m), ask = n >= OVER_DAYS && now < MAX_SHIFT, v = adviceOf(r);
-  const on = now ? `<p style="margin:0 0 6px;font-size:15px">요즘 막혀서 <b>${now}분 앞당긴 ${at(now)}</b>에 맞춰 알려 드리고 있어요. 길이 풀리면 원래 시각으로 되돌려요.</p>` : '';
+  const on = now ? `<p style="margin:0 0 6px;font-size:15px">처음 등록한 ${esc(r.depart_time)}보다 <b>${now}분 앞당긴</b> 시각이에요. 길이 덜 막히면 다시 늦춰 드려요.</p>` : '';
   const min = v && (v.list.includes(PICK[r.id]) ? PICK[r.id] : v.best);
-  const box = !ask || !v ? '' : `<div class="safe" style="margin:8px 0"><b>요즘 ${n}일 연속으로 막혔어요</b><br>지난 ${r.delays.length}일 동안 평소보다 평균 ${v.avg}분 더 걸렸어요. <b>${v.best}분</b> 앞당기는 걸 추천해요.
-      <div class="chips" role="group" aria-label="평소보다 앞당길 시간" style="margin-top:10px">${v.list.map(m => `<button type="button" data-pick="${r.id}" data-min="${m}" aria-pressed="${m === min}">${m}분</button>`).join('')}</div>
+  const box = !ask || !v ? '' : `<div class="safe" style="margin:8px 0"><b>요즘 ${n}일 연속으로 막혔어요</b><br>지난 ${r.delays.length}일 동안 ${now ? '전' : '평소'}보다 평균 ${v.avg - now}분 더 걸렸어요. <b>${v.best - now}분</b> ${now ? '더 ' : ''}앞당기는 걸 추천해요.
+      <div class="chips" role="group" aria-label="앞당길 시간" style="margin-top:10px">${v.list.map(m => `<button type="button" data-pick="${r.id}" data-min="${m}" aria-pressed="${m === min}">${m - now}분</button>`).join('')}</div>
       <button type="button" class="pri full" data-shift="${min}" data-rid="${r.id}" style="margin-top:10px">${at(min)}에 출발하도록 바꾸기</button></div>`;
   return on + box + (now ? `<div class="row"><button type="button" data-shift="0" data-rid="${r.id}">원래 시각(${esc(r.depart_time)})으로 되돌리기</button></div>` : '');
 }
 // 오늘 확인 기록. 카카오가 계산한 소요시간은 저장하지 않아서 시각과 알림 종류만 보여 줌
 function checkedText(r) {
-  const cs = S.checks.filter(c => c.route_id === r.id), last = cs[cs.length - 1], kind = r.last_alert_date === S.today ? '지연 알림' : r.eased_key === S.today ? '길이 풀렸다는 알림' : r.depart_alert_key === S.today ? '출발 알림' : '';
+  const cs = S.checks.filter(c => c.route_id === r.id), last = cs[cs.length - 1], kind = r.last_alert_date === S.today ? '지연 알림' : r.depart_alert_key === S.today ? '출발 알림' : '';
   if (!last) return '오늘 확인 기록이 아직 없어요.';
   return `오늘 ${hm(new Date(last.checked_at))}에 마지막으로 확인했어요. ${kind ? `오늘은 ${kind}을 보냈어요.` : '알림은 나갈 때가 되면 보내 드려요.'}`;
 }
@@ -1447,10 +1449,10 @@ function renderRoutine() {
   const routes = S.routes.filter(r => r.kind !== 'once');
   const list = $('#b-list');
   if (!routes.length) { list.innerHTML = '<p class="muted">아직 등록한 경로가 없어요. \'+ 경로 등록\'을 눌러 등록해 주세요.</p>'; return; }
-  list.innerHTML = routes.map(r => `<div class="route" id="s-${r.id}"><div class="head"><div><b>${esc(r.name)}</b> <span class="muted">${dayText(r.days)} · ${esc(r.depart_time)} 출발</span></div>${menuHTML(r.id, r.name, `<button type="button" data-redit="${r.id}">수정</button>${DEL(r.id)}`)}</div>
+  list.innerHTML = routes.map(r => `<div class="route" id="s-${r.id}"><div class="head"><div><b>${esc(r.name)}</b> <span class="muted">${dayText(r.days)} · ${goAt(r)} 출발</span></div>${menuHTML(r.id, r.name, `<button type="button" data-redit="${r.id}">수정</button>${DEL(r.id)}`)}</div>
       <p class="muted" style="margin:0 0 6px">${[r.origin, ...(r.vias || []), r.dest].map(v => esc(nameOf(v))).join(' → ')}</p>
       ${goneHTML([r.origin, ...(r.vias || []), r.dest], '알림을 보낼 수 없어요')}
-      ${r.baseline_min == null ? '<p class="err" style="margin:0 0 6px">평소 도착 시각을 넣는 방식으로 바뀌었어요. ⋯ 버튼의 \'수정\'에서 넣어야 알림이 다시 와요.</p>' : `<p style="margin:0 0 6px;font-size:15px">평소 ${esc(r.depart_time)} 출발 → ${arriveOf(r)} 도착 (${r.baseline_min}분)</p>
+      ${r.baseline_min == null ? '<p class="err" style="margin:0 0 6px">평소 도착 시각을 넣는 방식으로 바뀌었어요. ⋯ 버튼의 \'수정\'에서 넣어야 알림이 다시 와요.</p>' : `<p style="margin:0 0 6px;font-size:15px">평소 ${goAt(r)} 출발 → ${arriveOf(r)} 도착 (${r.baseline_min + (r.shift_min || 0)}분)</p>
       ${shiftHTML(r)}
       <p class="muted" style="margin:6px 0 0">${checkedText(r)}</p>`}
       ${r.baseline_min == null
@@ -1468,7 +1470,7 @@ $('#b-list').onclick = async e => {
     const min = +sh.dataset.shift; sh.disabled = true;
     try {
       const { route: r } = await api('/api/routes', { id: sh.dataset.rid, shift: min }, 'PATCH');
-      toast(min ? `앞으로 ${fromMin(toMin(r.depart_time) - min)}에 맞춰 알려 드릴게요` : `다시 ${r.depart_time}에 맞춰 알려 드릴게요`, 4000);
+      toast(min ? `이제 평소 출발 시각은 ${goAt(r)}이에요` : `평소 출발 시각을 되돌렸어요(${r.depart_time})`, 4000);
     } catch (err) { toast(err.message, 4000); sh.disabled = false; }
     delete PICK[sh.dataset.rid];
     loadAll();
@@ -1642,6 +1644,7 @@ const INSTALL = {
   android: ['<b>크롬(Chrome)</b>으로 이 주소를 열어요', '오른쪽 위 <b>점 세 개(⋮)</b>를 눌러요', '<b>설치 및 바로가기 만들기</b>를 누르고 <b>설치</b>를 골라요'],
   ios: ['<b>사파리(Safari)</b>로 이 주소를 열어요', '<b>공유 버튼</b>(네모에서 위로 나가는 화살표)을 눌러요. 안 보이면 <b>점 세 개(···)</b>를 먼저 눌러요', "<b>홈 화면에 추가</b>를 누르고, '웹 앱으로 열기'가 켜져 있는지 확인한 뒤 <b>추가</b>를 눌러요", '홈 화면의 <b>출발 알림</b>을 열고 다시 로그인해요']
 };
+const copyAddr = async () => { try { await navigator.clipboard.writeText(location.origin); toast('주소를 복사했어요'); } catch (e) { toast('복사하지 못했어요. 주소창에서 복사해 주세요'); } };
 const installHTML = os => `<ol class="steps">${INSTALL[os].map(x => `<li>${x}</li>`).join('')}</ol>`;
 const PAGES = {
   team: () => `<div class="team">고려대학교 의과대학 PULSE Team 09</div><h2>안녕하세요!<br>'출발 알림'을 만든<br>Team 09예요</h2>
@@ -1655,7 +1658,7 @@ const PAGES = {
   install: () => `<h2>휴대폰에 앱으로<br>설치해 보세요</h2><p>홈 화면에서 바로 열 수 있어요.${G.os === 'ios' ? ' <b>아이폰은 설치해야 알림이 와요.</b>' : ''}</p>
     <div class="chips" id="gd-os" role="group" aria-label="휴대폰 종류" style="margin-top:14px"></div>${installHTML(G.os)}<button type="button" class="full" id="gd-copy" style="margin-top:8px">주소 복사</button><p class="tiny">카카오톡에서 열었다면 주소를 복사해서 ${G.os === 'ios' ? '사파리' : '크롬'}에 붙여 넣으세요.</p>`,
   push: () => {
-    const h = "<h2>마지막으로,<br>알림을 켜 주세요</h2><p>알림을 켜야 출발할 때를 알려 드릴 수 있어요. 출발과 교통 안내, 가끔 드리는 설문 요청에만 써요.</p>";
+    const h = "<h2>마지막으로,<br>알림을 켜 주세요</h2><p>알림을 켜야 출발할 때를 알려 드릴 수 있어요. 출발·지연 알림과 가끔 드리는 설문 요청에만 써요.</p>";
     if (pushOn) return h + '<p class="safe good">알림이 켜져 있어요. 준비가 끝났어요!</p>';
     if (pushWhy === 'off') return h + `<button type="button" class="pri full" id="gd-push">알림 켜기</button><p class="muted">휴대폰이 물어보면 '허용'을 눌러 주세요. 설정에서 언제든 끌 수 있어요.</p><p class="err" aria-live="polite">${esc(G.msg)}</p>`;
     if (pushWhy === 'ios') return h + '<p class="safe">아이폰은 홈 화면에 설치한 앱에서 켤 수 있어요. 앞 화면의 방법대로 설치하고 열면 다시 안내해 드릴게요.</p>';
@@ -1671,7 +1674,7 @@ function drawGuide(focus) {
   $('#gd-next').textContent = last ? (on ? '시작하기' : '나중에 켜고 시작하기') : '다음'; $('#gd-next').className = on ? 'pri' : 'ghost';
   if (k === 'install') {
     chips($('#gd-os'), [['android', '안드로이드'], ['ios', '아이폰']], v => v === G.os, v => { G.os = v; setTimeout(drawGuide); });
-    $('#gd-copy').onclick = async () => { try { await navigator.clipboard.writeText(location.origin); toast('주소를 복사했어요'); } catch (e) { toast('복사하지 못했어요. 주소창에서 복사해 주세요'); } };
+    $('#gd-copy').onclick = copyAddr;
   }
   const p = $('#gd-push'); if (p) p.onclick = async () => { p.disabled = true; G.msg = ''; try { await enablePush(); } catch (e) { G.msg = e.message; } await pushState(); if (gdDlg.open) drawGuide(); };
   if (focus) { gdDlg.scrollTop = 0; $('#gd-title').focus(); }
@@ -1699,19 +1702,20 @@ const li = a => `<ul class="pts">${a.map(x => `<li>${x}</li>`).join('')}</ul>`;
 const HELP = [
   ['출발 알림은 이런 앱이에요', [
     ['지도 앱과 무엇이 다른가요?', '<p>지도 앱은 내가 찾아볼 때 알려 주지만, 출발 알림은 약속을 한 번 넣어 두면 먼저 알려 드려요.</p>' + li(['출발 전에 이동 시간을 다시 확인해요', '주차나 건물 이동에 쓸 여유 시간까지 더해요', '늦을 때 보낼 메시지를 만들고, 뒤 일정을 미룰 시각도 계산해요'])],
-    ['세 탭은 언제 쓰나요?', li(['<b>지금 약속</b>: 오늘 곧 있을 약속 하나', '<b>일정</b>: 미리 넣어 두는 약속', '<b>자주 가는 길</b>: 차로 다니는 출근길처럼 반복되는 길'])]]],
+    ['세 탭은 언제 쓰나요?', li(['<b>지금 약속</b>: 오늘 곧 있을 약속 하나', '<b>일정</b>: 미리 넣어 두는 약속', '<b>자주 가는 길</b>: 차로 다니는 출근길처럼 반복되는 길'])],
+    ['휴대폰에 앱으로 설치하고 싶어요', `<p>설치하면 홈 화면에서 바로 열 수 있어요. <b>아이폰은 설치해야 알림이 와요.</b></p><p><b>안드로이드</b></p>${installHTML('android')}<p style="margin-top:14px"><b>아이폰</b></p>${installHTML('ios')}<button type="button" class="full" id="hp-copy">주소 복사</button><p style="margin-top:10px">카카오톡에서 열었다면 주소를 복사해서 안드로이드는 크롬, 아이폰은 사파리에 붙여 넣으세요.</p>`]]],
   ['출발 시각과 알림', [
-    ['추천 출발 시각은 어떻게 정하나요?', '<p>약속 시각에서 이동 시간과 여유 시간을 빼요.</p><p>예를 들어 약속이 오후 7시, 이동이 35분, 여유 시간이 10분이면 <b>오후 6:10~6:15</b>를 추천해요. 여유 시간은 설정에서 바꿀 수 있어요.</p>'],
-    ['알림은 언제 오나요?', li(['<b>자동차·대중교통</b>: 추천 출발 15분 전쯤. 그 뒤 이동 시간이 5분 이상 늘거나, 출발하기 전에 10분 이상 줄면 다시 알려요', '<b>도보·자전거</b>: 추천 출발 5분 전쯤', "<b>지금 약속</b>: 계산한 뒤 알림 버튼을 눌러야 와요", "<b>자주 가는 길</b>: 고른 요일마다 나가야 할 시각 15분 전쯤. 많이 막히면 25분 전쯤(출발 1시간 전부터 확인해요)"])],
+    ['추천 출발 시각은 어떻게 정하나요?', '<p>약속 시각에서 이동 시간과 여유 시간을 빼요.</p><p>예를 들어 약속이 오후 7시, 이동이 35분, 여유 시간이 10분이면 <b>오후 6:10~6:15</b>를 추천해요. 여유 시간은 설정에서 바꿀 수 있어요.</p><p><b>자주 가는 길</b>은 달라요. 평소 출발 시각에서 오늘 더 걸리는 시간만 빼고, 여유 시간은 넣지 않아요. 평소 오전 8시에 나가는데 오늘 15분 더 걸리면 <b>오전 7:45</b>에 나가시라고 알려 드려요.</p>'],
+    ['알림은 몇 가지인가요?', li(["<b>출발 알림</b>: 곧 나갈 시간이에요", "<b>지연 알림</b>: 길이 막히니 더 일찍 나가세요"]) + "<p>보통 하나만 와요. 알림을 받은 뒤에 길이 크게 막혀서 늦을 것 같을 때만 지연 알림이 한 번 더 와요.</p><p>길이 풀려서 늦게 나가도 될 때는 따로 알리지 않아요. 알림이 자꾸 바뀌면 헷갈리기 때문이에요. '지금 약속'과 '일정'의 바뀐 시간은 화면에서 볼 수 있어요.</p>"],
+    ['알림은 언제 오나요?', li(['<b>자동차·대중교통</b>: 추천 출발 15분 전쯤 출발 알림이 와요. 길이 막히면 그만큼 더 일찍 와요', '<b>도보·자전거</b>: 추천 출발 5분 전쯤', "<b>지금 약속</b>: 계산한 뒤 알림 버튼을 눌러야 와요", "<b>자주 가는 길</b>: 고른 요일마다 나가야 할 시각 15분 전쯤. 많이 막히면 조금 더 이르게 15~25분 전에 알려요(출발 1시간 전부터 확인해요)"])],
     ["대중교통으로 출근하는데 '자주 가는 길'을 쓸 수 있나요?", "<p>'자주 가는 길'은 자동차 전용이에요. '일정'에서 이동 방식을 <b>대중교통</b>으로 고르면 출발할 때를 알려 드려요. 반복 등록은 아직 안 돼서 날마다 넣어야 해요.</p>"],
-    ["'자주 가는 길'의 출발 알림과 지연 알림은 무엇이 다른가요?", '<p>하루에 둘 중 하나를 보내 드려요. 출발 알림을 보낸 뒤 갑자기 막히면 지연 알림을 한 번 더 보내고, 나가기 전에 길이 풀려 10분 이상 늦게 나가도 되면 그것도 알려 드려요.</p>' + li(['<b>출발 알림</b>: 평소와 비슷하거나 조금만 더 걸릴 때', '<b>지연 알림</b>: 평소보다 많이 막힐 때. 더 걸리는 시간만큼 일찍 나가시라고 알려 드려요']) + "<p>몇 분부터 지연 알림을 받을지는 '자주 가는 길' 탭에서 고를 수 있어요.</p>"],
-    ["'자주 가는 길'이 날마다 막히면 어떻게 하나요?", "<p>3일 연속으로 많이 막히면 출발 시각을 앞당길지 여쭤봐요. 지난 3일 동안 평균 몇 분 더 걸렸는지 보고 추천해 드리고, 직접 골라야 바뀌어요. 그 뒤 2일 연속으로 평소 수준이면 원래 출발 시각으로 되돌려요.</p>"],
+    ["'자주 가는 길'의 출발 알림과 지연 알림은 무엇이 다른가요?", '<p>하루에 둘 중 하나를 보내 드려요. 그 뒤 10분 이상 더 일찍 나가야 할 만큼 막히면 지연 알림을 한 번 더 보내 드려요.</p>' + li(['<b>출발 알림</b>: 평소와 비슷하거나 조금만 더 걸릴 때', '<b>지연 알림</b>: 평소보다 많이 막힐 때. 더 걸리는 시간만큼 일찍 나가시라고 알려 드려요']) + "<p>몇 분부터 지연 알림을 받을지는 '자주 가는 길' 탭에서 고를 수 있어요.</p>"],
+    ["'자주 가는 길'이 날마다 막히면 어떻게 하나요?", "<p>3일 연속으로 많이 막히면 출발 시각을 앞당길지 여쭤봐요. 지난 3일 동안 평균 몇 분 더 걸렸는지 보고 추천해 드리고, 직접 골라야 바뀌어요.</p><p>바꾼 시각이 <b>새 평소 출발 시각</b>이 돼요. 그 뒤에도 많이 막히면 더 앞당길지 다시 여쭤보고, 2일 연속으로 덜 막히면 그만큼 저절로 늦춰 드려요. 처음 등록한 시각보다 늦어지지는 않아요.</p>"],
     ['알림이 오지 않아요', li(['설정에서 알림이 켜져 있는지 확인하고 테스트 알림을 보내 보세요', '아이폰은 홈 화면에 설치한 앱에서 켜야 해요', '휴대폰 설정에서 알림이 차단돼 있지 않은지 확인해 주세요'])],
     ['이동 시간은 어디 정보인가요? 카카오맵과 시간이 달라요', '<p>카카오맵 길찾기 정보를 바탕으로 계산해요. 다만 교통 상황은 계속 바뀌어서, 확인한 때가 다르면 시간도 조금 다를 수 있어요.</p>']]],
   ['알아 두면 편한 기능', [
     ['늦을 것 같으면 어떻게 하나요?', "<p>'일정'에서 <b>늦을 것 같아요</b>를 누르세요. 상대에게 메시지를 보내고 뒤 일정도 미룰 수 있어요. 메시지는 직접 보내기 전까지 전송되지 않아요.</p>"],
-    ['이런 기능도 있어요', li(['<b>자주 쓰는 장소</b>: 집, 회사를 저장해 두고 바로 골라요', '<b>시간표</b>: 하루 일정과 이동 시간을 한눈에 봐요', '<b>말투 기억</b>: 저장한 사람에게 쓴 말투를 기억해요', "<b>캘린더 추가</b>: 일정의 ⋯ 버튼에서 구글 캘린더로 보내요"])],
-    ['휴대폰에 앱으로 설치하고 싶어요', `<p><b>안드로이드</b></p>${installHTML('android')}<p style="margin-top:14px"><b>아이폰</b></p>${installHTML('ios')}`]]],
+    ['이런 기능도 있어요', li(['<b>자주 쓰는 장소</b>: 집, 회사를 저장해 두고 바로 골라요', '<b>시간표</b>: 하루 일정과 이동 시간을 한눈에 봐요', '<b>말투 기억</b>: 저장한 사람에게 쓴 말투를 기억해요', "<b>캘린더 추가</b>: 일정의 ⋯ 버튼에서 구글 캘린더로 보내요"])]]],
   ['개인정보', [
     ['내 정보는 어떻게 지키나요?', '<p>꼭 필요한 정보만 받고, 정해진 기간만 보관해요.</p>' + li(['내 일정은 다른 사용자에게 보이지 않아요', '비밀번호는 알아볼 수 없게 바꿔 저장해서 저희 팀도 볼 수 없어요', '보낸 메시지는 기록하지 않아요. 다음에 쓸 말투만 기억해요', '광고에 쓰거나 다른 곳에 팔지 않아요', '그 밖의 정보는 팀원이 오류를 확인하거나 앱을 고칠 때만 봐요'])],
     ['언제 지워지나요?', "<p>프로젝트가 끝나는 <b>2027년 1월 9일까지만</b> 보관하고 지워요. 그 전에도 설정 맨 아래 <b>계정 삭제</b>로 직접 지울 수 있어요.</p>"],
@@ -1720,6 +1724,7 @@ const HELP = [
 $('#hp-list').className = 'help';
 $('#hp-list').innerHTML = HELP.map(([t, a]) => `<h3>${t}</h3>${a.map(([k, v]) => `<details><summary>${k}</summary><div>${v}</div></details>`).join('')}`).join('');
 $('#hp-open').onclick = () => { setDlg.close(); hpDlg.showModal(); hpDlg.scrollTop = 0; log('feature', { name: '도움말' }); };
+$('#hp-copy').onclick = copyAddr;
 $('#hp-close').onclick = () => hpDlg.close();
 $('#hp-tour').onclick = () => { hpDlg.close(); openGuide(); };
 $('#ac-open').onclick = () => { setDlg.close(); $('#ac-msg').textContent = ''; acDlg.showModal(); };

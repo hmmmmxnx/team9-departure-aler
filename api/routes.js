@@ -50,7 +50,7 @@ async function calcTravel(o, d, arriveAt, mode) {
   return Math.max(1, Math.round(r1.sec / 60));
 }
 // 이동 시간이 바뀌면 이미 보낸 알림·교통 확인 표시도 지워서 새 시각으로 다시 알림
-const timing = (r, min) => ({ baseline_min: min, depart_time: kstHM(arriveMs(r) - min * 60e3), alerted_min: null, last_alert_date: null, last_checked_at: null, depart_alert_key: null, eased_key: null });
+const timing = (r, min) => ({ baseline_min: min, depart_time: kstHM(arriveMs(r) - min * 60e3), alerted_min: null, last_alert_date: null, last_checked_at: null, depart_alert_key: null, delay_key: null });
 const dayRoutes = (uid, date) => db(`routes?user_id=eq.${uid}&kind=eq.once&active=eq.true&date=eq.${date}&order=arrive_time,created_at`);
 const prevOf = (day, r) => day.filter(x => x.id !== r.id && x.arrive_time < r.arrive_time).sort((a, b) => a.arrive_time.localeCompare(b.arrive_time)).pop();
 // day: 바뀐 뒤의 하루 일정. '앞 일정 장소에서 출발'하는 일정의 출발지를 새 앞 일정에 맞추고, 저장할 내용을 돌려줌(저장은 하지 않음)
@@ -173,7 +173,7 @@ export default handle(async (req, res) => {
       const r = await repeatRow(b, uid, old);
       if (r.confirm) return res.json({ confirm: r.confirm });
       // 가는 길이나 시각이 바뀌면 오늘 확인 기록과 알림 표시, 앞당긴 시각을 지워서 새 경로로 다시 확인
-      const [saved] = await db(mine, { method: 'PATCH', prefer: 'return=representation', body: { ...r.row, ...(r.moved ? { last_alert_date: null, last_checked_at: null, depart_alert_key: null, eased_key: null, shift_min: 0, recent: '', recent_on: null, delays: [] } : {}) } });
+      const [saved] = await db(mine, { method: 'PATCH', prefer: 'return=representation', body: { ...r.row, ...(r.moved ? { last_alert_date: null, last_checked_at: null, depart_alert_key: null, delay_key: null, shift_min: 0, recent: '', recent_on: null, delays: [] } : {}) } });
       if (!saved) throw fail(404, '경로를 찾지 못했어요');
       if (r.moved) await db(`checks?route_id=eq.${q(id)}`, { method: 'DELETE' });
       await logEvent(user.id, 'route_edit', { id });

@@ -30,7 +30,7 @@ alter table reminders add column if not exists last_min int;                -- �
 alter table reminders add column if not exists alerted_min int;             -- 알림으로 마지막에 알려 준 소요시간(분)
 alter table reminders add column if not exists last_checked_at timestamptz; -- 마지막으로 확인한 시각(10분 간격 유지)
 alter table reminders add column if not exists depart_alert_key text;       -- 출발 알림을 보냈으면 약속 날짜·시각(중복 방지)
-alter table reminders add column if not exists eased_key text;              -- '길이 풀렸어요' 알림을 보냈으면 약속 날짜·시각(중복 방지)
+alter table reminders add column if not exists delay_key text;              -- 출발 알림 뒤 지연 알림을 보냈으면 약속 날짜·시각(중복 방지)
 -- 이 파일의 이전 버전을 이미 실행한 경우: 쓰지 않는 칸과, 출발지가 없어서 확인할 수 없는 예전 예약을 지움
 alter table reminders drop column if exists latest_at, drop column if exists sent_at,
   drop column if exists origin_name, drop column if exists origin_x, drop column if exists origin_y,
@@ -39,7 +39,7 @@ delete from reminders where baseline_min is null or origin is null or dest is nu
 create index if not exists reminders_appt_idx on reminders(appt_at);
 
 alter table routes add column if not exists depart_alert_key text;       -- 출발 알림을 보낸 일정 날짜·시각(중복 방지)
-alter table routes add column if not exists eased_key text;              -- '길이 풀렸어요' 알림을 보낸 일정 날짜·시각(자주 가는 길은 날짜). 중복 방지
+alter table routes add column if not exists delay_key text;              -- 첫 알림 뒤 지연 알림을 한 번 더 보낸 일정 날짜·시각(자주 가는 길은 날짜). 중복 방지
 alter table routes add column if not exists last_checked_at timestamptz; -- 교통을 마지막으로 확인한 시각(10분 간격 유지)
 
 alter table routes add column if not exists alerted_min int;             -- 일정(자동차·대중교통): 알림으로 마지막에 알려 준 소요시간(분)
@@ -64,7 +64,7 @@ update routes set vias = null where origin is null and vias is not null; -- 이 
 alter table routes add column if not exists usual_by_user boolean not null default false; -- 평소 소요시간을 사용자가 적었으면 true
 -- 자주 가는 길: 며칠 계속 막히면 출발 시각을 앞당기기(규칙은 api/_repeat.js)
 alter table routes add column if not exists shift_min int not null default 0;  -- 사용자가 앞당긴 시간(분). 0이면 평소 출발 시각 그대로
-alter table routes add column if not exists recent text not null default '';   -- 알림을 보낸 날마다 한 글자. O: 기준 이상 막힘, M: 앞당긴 시각으로 충분함, N: 평소 수준
+alter table routes add column if not exists recent text not null default '';   -- 알림을 보낸 날마다 한 글자. O: 기준 이상 막힘, M: 앞당긴 시각과 맞음, N: 덜 막힘
 alter table routes add column if not exists recent_on text;                    -- recent의 마지막 글자를 남긴 날
 alter table routes add column if not exists delays jsonb not null default '[]'; -- 평소보다 더 걸린 시간 [{"d":날짜,"m":분}]. 알림을 보낸 최근 3일만 두고 그 전 것은 서버가 지워요
 
@@ -105,7 +105,7 @@ create table if not exists surveys (
   asked_on date,                         -- 마지막으로 요청 알림을 보낸 날
   primary key (user_id, kind)
 );
--- 설문을 보여 줄 때가 됐는지 확인하는 데 쓰는 값. alerts: 모든 탭에서 받은 출발·지연 알림 횟수('길이 풀렸어요'는 세지 않음)
+-- 설문을 보여 줄 때가 됐는지 확인하는 데 쓰는 값. alerts: 모든 탭에서 받은 출발·지연 알림 횟수
 drop view if exists survey_stats;
 create view survey_stats with (security_invoker = true) as
   select user_id, count(*)::int as alerts
